@@ -131,12 +131,21 @@ The dashboard is **server-rendered behind a password**: nothing — no data, no
 endpoint re-checks the session server-side (401 without it), so an
 unauthenticated visitor cannot consume Apify/Shopify credits.
 
+Project settings that make the deploy work (Settings → General): **Framework
+Preset** = `Vite` (a non-Next preset — the `nextjs` label forces `next build`),
+**Install Command** = `python3 -m pip install -r requirements.txt
+--break-system-packages` (build image Python is externally managed),
+**Build Command** = `echo build-skip`, **Output Directory** = `public`.
+The `api/*.py` files build automatically as Python serverless functions.
+
 1. Vercel → Project **trendscout** → Settings → **Environment Variables** →
    add the variables below (Production + Preview) and **Save**. Values are
    entered only in the Vercel dashboard — never in chat or in code.
 2. **`APP_PASSWORD` is required** — until it is set, the deployment serves a
    "setup required" page and refuses to run (fail-closed).
-3. Open `https://trendscout-axionis.vercel.app` on your phone → enter the
+3. After adding variables, **Redeploy** (Deployments → latest → ⋯ → Redeploy)
+   — env vars take effect on the next deployment only.
+4. Open `https://trendscout-axionis.vercel.app` on your phone → enter the
    password → tap **▶ Run Research**.
 
 Secrets are read via `os.environ` in `trendscout/config.py` only; there are
