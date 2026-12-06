@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import os
+
+from .redaction import redact_secrets
 import time
 
 from .apify import as_num, as_str, run_actor
@@ -101,7 +103,7 @@ def stage1_discover_trends(cfg: Config | None = None) -> list:
                         raw.append(row)
             except Exception as err:
                 # NEVER mix synthetic rows into a live feed — record and move on.
-                print(f"[stage1] {key}: {err}")
+                print(f"[stage1] {key}: {redact_secrets(str(err))}")
 
     # Growth baselines: first-seen engagement snapshot per row (persisted so
     # later runs measure delta-against-baseline, not volume).

@@ -162,6 +162,19 @@ first. While locked, even the correct PIN is refused. Sessions last
 `SESSION_TTL_DAYS` (default 7) days; adjust both in Settings → Environment
 Variables or in `.env` locally.
 
+**Secret-leak protection:** everything TrendScout prints to function logs
+and returns in API responses is passed through `trendscout/redaction.py`,
+which replaces every configured secret value (and URL path/query fragments
+of webhook URLs) with `[redacted]` — including error messages and
+tracebacks (`tests/test_web.py` + `tests/test_redaction.py` lock this).
+Error diagnostics survive ("apify failed…"); credentials never do.
+
+**Future hardening (not yet needed):** the lockout counter lives in the
+function instance's filesystem, so a cold start can reset it (the always-on
+per-failure delay is the backstop). If this tool ever becomes multi-user or
+public-facing, move the counter to a shared store (Vercel KV / Upstash
+Redis) for a truly cross-instance lockout.
+
 **`GOOGLE_SERVICE_ACCOUNT_JSON`:** paste the key **raw JSON, exactly as
 Google gives it** (the whole file contents starting with `{` — newlines are
 fine, no base64 or escaping needed). A base64-encoded copy is also accepted.

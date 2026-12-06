@@ -29,9 +29,12 @@ import hmac
 import html
 import json
 import os
+import sys
 import time
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs
+
+from .redaction import redact_secrets
 
 COOKIE_NAME = "ts_session"
 SESSION_TTL_DAYS_DEFAULT = 7.0
@@ -296,6 +299,20 @@ def _save_login_state(data_dir: str, st: dict) -> None:
 # ── request dispatcher (pure function; the Vercel handler is a thin shim) ───
 
 
+def _safe_500(err: Exception) -> tuple[int, dict, str]:
+    """Error response that can never leak a secret.
+
+    The full traceback goes to server logs only (Vercel function logs —
+    dashboard access required), already redacted; the client gets the
+    redacted message so useful diagnostics survive but no credential,
+    webhook URL, or key ever does.
+    """
+    import traceback
+
+    print(redact_secrets(traceback.format_exc()), file=sys.stderr)
+    return 500, _json_headers(), json.dumps({"ok": False, "error": redact_secrets(str(err))})
+
+
 def handle(
     method: str,
     route: str,
@@ -377,20 +394,22 @@ def handle(
     if route == "run" and method == "POST":
         try:
             rows = (runner or _default_runner)()
-            return 200, _json_headers(), json.dumps({"ok": True, "count": len(rows), "rows": rows})
+            body = json.dumps({"ok": True, "count": len(rows), "rows": rows})
+            return 200, _json_headers(), redact_secrets(body)
         except Exception as err:  # surfaced to the authenticated user only
-            return 500, _json_headers(), json.dumps({"ok": False, "error": str(err)})
+            return _safe_500(err)
 
     if route == "state" and method == "GET":
         rows = (state_reader or _default_state_reader)()
-        return 200, _json_headers(), json.dumps({"rows": rows})
+        return 200, _json_headers(), redact_secrets(json.dumps({"rows": rows}))
 
     if route == "sync" and method == "POST":
         try:
             results = (syncer or _default_syncer)()
-            return 200, _json_headers(), json.dumps({"ok": True, "imported": results})
+            body = json.dumps({"ok": True, "imported": results})
+            return 200, _json_headers(), redact_secrets(body)
         except Exception as err:
-            return 500, _json_headers(), json.dumps({"ok": False, "error": str(err)})
+            return _safe_500(err)
 
     return 404, _json_headers(), json.dumps({"error": "not found"})
 

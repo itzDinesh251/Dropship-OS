@@ -13,6 +13,7 @@ import re
 import requests
 
 from .config import Config
+from .redaction import redact_secrets
 
 
 def build_draft_product(row: dict) -> dict:
@@ -90,9 +91,9 @@ def _post_json(url: str, body: dict, headers: dict | None = None, session=None) 
             external_id = str(p.get("id") or p.get("product_id") or p.get("orderId") or "")
         except Exception:
             pass
-        return {"ok": res.ok, "id": external_id, "detail": f"{res.status_code} {text}"}
+        return {"ok": res.ok, "id": external_id, "detail": redact_secrets(f"{res.status_code} {text}")}
     except Exception as err:
-        return {"ok": False, "id": "", "detail": str(err)}
+        return {"ok": False, "id": "", "detail": redact_secrets(str(err))}
 
 
 def import_candidate(row: dict, cfg: Config, session=None) -> dict:

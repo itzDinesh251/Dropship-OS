@@ -16,6 +16,7 @@ from .apify import as_num, as_str, run_actor
 from .config import Config
 from .domain import domain_allowed
 from .fx import get_usd_rates, usd_price
+from .redaction import redact_secrets
 
 
 def normalize_result(r: dict) -> dict | None:
@@ -152,11 +153,11 @@ def find_suppliers(
             )
             matches.extend(m for m in (normalize_result(r) for r in rows) if m)
         except Exception as err:  # keep the pipeline alive with other sources
-            print(f"[sourcing] AliExpress reverse image search: {err}")
+            print(f"[sourcing] AliExpress reverse image search: {redact_secrets(str(err))}")
         try:
             matches.extend(_search_cj(keyword, cfg, session))
         except Exception as err:
-            print(f"[sourcing] CJdropshipping: {err}")
+            print(f"[sourcing] CJdropshipping: {redact_secrets(str(err))}")
         for key, base in (
             (cfg.spocket_api_key, "https://api.spocket.co/v1/products"),
             (cfg.zendrop_api_key, "https://api.zendrop.com/v1/products"),
@@ -166,7 +167,7 @@ def find_suppliers(
             try:
                 matches.extend(_search_keyed(base, key, keyword, session))
             except Exception as err:
-                print(f"[sourcing] {base}: {err}")
+                print(f"[sourcing] {base}: {redact_secrets(str(err))}")
 
     if not matches and mode == "demo":
         from .demo_data import demo_suppliers_for

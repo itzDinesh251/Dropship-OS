@@ -239,3 +239,50 @@ def test_session_ttl_env_configurable(tmp_path, monkeypatch):
     )
     assert status == 302
     assert "Max-Age=43200" in headers.get("Set-Cookie", "")
+
+
+# ── secrets must never surface in responses or logs ────────────────────────
+
+
+def test_error_response_redacts_secrets(monkeypatch, tmp_path):
+    monkeypatch.setenv("APIFY_TOKEN", "secret-apify-token-123")
+    monkeypatch.setenv("AUTODS_WEBHOOK_URL", "https://hooks.example.com/s3cr3tpath")
+
+    def _boom():
+        raise RuntimeError(
+            "apify failed for secret-apify-token-123 at "
+            "https://hooks.example.com/s3cr3tpath and /s3cr3tpath"
+        )
+
+    status, _h, body = handle(
+        "POST", "run", _authed(), secret=PW, runner=_boom, data_dir=str(tmp_path)
+    )
+    assert status == 500
+    assert "secret-apify-token-123" not in body
+    assert "s3cr3tpath" not in body  # both the full URL and the split path form
+    assert "[redacted]" in body and "apify failed" in body  # diagnostics survive
+
+
+def test_sync_error_response_redacts_secrets(monkeypatch, tmp_path):
+    monkeypatch.setenv("SHOPIFY_ADMIN_TOKEN", "shpat_9f8e7d6c5b4a3210")
+
+    def _boom():
+        raise RuntimeError("shopify rejected shpat_9f8e7d6c5b4a3210")
+
+    status, _h, body = handle(
+        "POST", "sync", _authed(), secret=PW, syncer=_boom, data_dir=str(tmp_path)
+    )
+    assert status == 500
+    assert "shpat_9f8e7d6c5b4a3210" not in body
+    assert "[redacted]" in body
+
+
+def test_success_bodies_redact_secrets_embedded_in_fields(monkeypatch, tmp_path):
+    monkeypatch.setenv("APIFY_TOKEN", "secret-apify-token-123")
+    status, _h, body = handle(
+        "POST", "run", _authed(), secret=PW,
+        runner=lambda: [{"product_name": "x", "note": "hit secret-apify-token-123"}],
+        data_dir=str(tmp_path),
+    )
+    assert status == 200
+    assert "secret-apify-token-123" not in body
