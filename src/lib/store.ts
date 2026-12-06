@@ -138,7 +138,10 @@ export async function upsertCandidates(cands: ScoredCandidate[]): Promise<void> 
       db.scored_candidates[idx] = {
         ...cand,
         status: prev.status,
-        import: prev.import,
+        import: prev.import ?? cand.import,
+        // scoreProducts emits empty suppliers on every re-score — never let
+        // that wipe sourced supplier data (reviewed rows can't be re-enriched).
+        suppliers: cand.suppliers.length > 0 ? cand.suppliers : prev.suppliers,
       };
     } else {
       db.scored_candidates.push(cand);

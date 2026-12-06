@@ -7,7 +7,7 @@
 // Rank by (rating * sold_count / price), keep top 3.
 
 import type { SupplierMatch } from "./types";
-import { config } from "./env";
+import { config, pipelineMode } from "./env";
 import { demoSuppliersFor } from "./demo/seed";
 
 export const ALLOWED_DOMAINS = [
@@ -46,19 +46,22 @@ export function domainAllowed(url: string): boolean {
   } catch {
     return false;
   }
-  const denied = DENIED_DOMAINS.some((d) => host === d || host.endsWith("." + d));
-  if (denied) return false;
-  return ALLOWED_DOMAINS.some((d) => host === d || host.endsWith("." + d));
+  // Boundary-safe suffix match: "m.aliexpress.com" passes, "evilaliexpress.com"
+  // and "aliexpress.com.evil.com" do not. Deny wins over allow.
+  const hit = (d: string) => host === d || host.endsWith("." + d);
+  if (DENIED_DOMAINS.some(hit)) return false;
+  return ALLOWED_DOMAINS.some(hit);
 }
 
-/** Spec ranking: (rating * sold_count / price). */
+/** Spec ranking: (rating * sold_count / price). Unpriced/unknown data ranks last. */
 export function rankScore(s: SupplierMatch): number {
-  return (s.rating * s.sold_count) / Math.max(0.01, s.price);
+  if (!(s.price > 0)) return 0; // formula undefined without a real price
+  return (s.rating * s.sold_count) / s.price;
 }
 
 export function filterAndRank(matches: SupplierMatch[]): SupplierMatch[] {
   const allowed = matches.filter((m) => domainAllowed(m.supplier_url));
-  // Dedupe by domain+url
+  // Dedupe by URL (ignoring fragments)
   const seen = new Set<string>();
   const unique = allowed.filter((m) => {
     const k = m.supplier_url.replace(/#.*$/, "");
@@ -116,8 +119,10 @@ function normalizeResult(r: Record<string, unknown>): SupplierMatch | null {
     currency: String(r.currency ?? "USD"),
     moq: asNum(r.moq ?? r.minOrderQuantity, 1),
     shipping_time: String(r.shippingTime ?? r.deliveryTime ?? r.shipping ?? "7-15 days"),
-    rating: asNum(r.rating ?? r.starRating, 4.5),
-    sold_count: asNum(r.soldCount ?? r.sold ?? r.orders, 100),
+    // Rank-affecting fields default to 0 (rank last) — never fabricate
+    // ratings/sold counts to push a hit up the ranking.
+    rating: asNum(r.rating ?? r.starRating),
+    sold_count: asNum(r.soldCount ?? r.sold ?? r.orders),
     rank_score: 0,
     image_url: String(r.imageUrl ?? r.image ?? "") || undefined,
   };
@@ -196,9 +201,10 @@ export async function findSuppliers(
     }
   }
 
-  if (matches.length === 0) {
-    // Demo mode (or all live lookups empty): curated wholesale matches,
-    // deliberately including retail/creator hits so domain filtering is visible.
+  if (matches.length === 0 && pipelineMode() === "demo") {
+    // Demo mode only: curated wholesale matches, deliberately including
+    // retail/creator hits so domain filtering is visible. LIVE mode must never
+    // fabricate suppliers — an empty result stays empty and retries next run.
     matches = demoSuppliersFor(canonicalKeyOrName, runIdx);
   }
 

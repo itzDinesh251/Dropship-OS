@@ -281,5 +281,48 @@ const race = scoreProducts(
 );
 check("growth measures delta above baseline (not volume)", race[0]?.canonical_key === "g1", race.map((r) => r.canonical_key).join(","));
 
+// ── 8. Stage 3 sourcing: domain safety + spec ranking ───────────────────────
+const { domainAllowed, rankScore, filterAndRank } = await import("../src/lib/sourcing.ts");
+
+check("allowlisted marketplace passes", domainAllowed("https://www.aliexpress.com/item/123.html"));
+check("subdomains pass (m./item.)", domainAllowed("https://m.aliexpress.com/item/1") && domainAllowed("https://item.alibaba.com/x"));
+check("suffix spoof blocked (evilaliexpress.com)", !domainAllowed("https://evilaliexpress.com/x"));
+check("suffix spoof blocked (aliexpress.com.evil.com)", !domainAllowed("https://aliexpress.com.evil.com/x"));
+check("retailers denied incl. subdomains", !domainAllowed("https://smile.amazon.com/dp/X") && !domainAllowed("https://www.target.com/p/x") && !domainAllowed("https://walmart.com/ip/x"));
+check("creator storefronts denied", !domainAllowed("https://mystore.myshopify.com/p/1") && !domainAllowed("https://stan.store/x") && !domainAllowed("https://beacons.ai/x") && !domainAllowed("https://linktr.ee/x"));
+check("garbage URLs fail closed", !domainAllowed("not a url") && !domainAllowed("https://") && !domainAllowed(""));
+
+const sup3 = (url, price, rating, sold) => ({
+  supplier_name: "S", supplier_domain: "d", supplier_url: url, price, currency: "USD",
+  moq: 1, shipping_time: "7-15 days", rating, sold_count: sold, rank_score: 0,
+});
+check("rank = rating*sold/price", rankScore(sup3("https://x", 10, 4, 500)) === 200);
+check("unpriced supplier ranks last (not first)", rankScore(sup3("https://x", 0, 5, 9999)) === 0);
+check("missing rating/sold ranks last", rankScore(sup3("https://x", 10, 0, 0)) === 0);
+
+const ranked = filterAndRank([
+  sup3("https://www.aliexpress.com/item/a", 10, 4, 500),      // 200 → #2
+  sup3("https://www.amazon.com/dp/B0X", 1, 5, 99999),         // denied
+  sup3("https://www.aliexpress.com/item/b", 10, 5, 1000),     // 500 → #1
+  sup3("https://cjdropshipping.com/product/p-x", 5, 4, 200),  // 160 → #3
+  sup3("https://www.aliexpress.com/item/c", 10, 1, 10),       // 1 → cut by top-3
+  sup3("https://www.aliexpress.com/item/b", 10, 5, 1000),     // duplicate URL
+]);
+check("denied domains filtered out", ranked.every((r) => !r.supplier_url.includes("amazon")));
+check("top-3 by rating*sold/price",
+  ranked.length === 3 &&
+  ranked[0].supplier_url.endsWith("/b") && ranked[1].supplier_url.endsWith("/a") && ranked[2].supplier_url.includes("cjdropshipping"),
+  ranked.map((r) => r.supplier_url.split("/").pop()).join(","));
+check("URL deduped", ranked.filter((r) => r.supplier_url.endsWith("/b")).length === 1);
+check("rank_score normalized for display", ranked[0].rank_score === 1);
+
+// supplier data must survive re-score (upsert with empty suppliers from scoreProducts)
+await store.updateCandidate("cand_old", {
+  suppliers: [sup3("https://www.aliexpress.com/item/kept", 12, 4.8, 5000)],
+});
+await store.upsertCandidates([{ ...mk("cand_old", "LED Sunset Lamp", ["a", "b", "c"]), suppliers: [] }]);
+const keptSup = (await store.getDb()).scored_candidates.find((c) => c.id === "cand_old")?.suppliers ?? [];
+check("supplier data survives re-score", keptSup.length === 1 && keptSup[0].supplier_url.includes("/kept"));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail > 0 ? 1 : 0);

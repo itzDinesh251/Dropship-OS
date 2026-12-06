@@ -148,19 +148,17 @@ export async function runPipeline(opts: RunOptions = {}): Promise<PipelineRun> {
   // ── Stage 3 · Auto-sourcing ──────────────────────────────────────────────
   await timed(logs, "Stage 3 · Auto-sourcing", "Reverse image search → top-3 wholesale suppliers", async () => {
     const db = await getDb();
-    // Enrich: every pending candidate without suppliers, + refresh if stale (>7d)
-    const targets = db.scored_candidates.filter(
-      (c) =>
-        c.status === "pending" &&
-        (c.suppliers.length === 0 ||
-          Date.now() - new Date(c.date_scored).getTime() > 7 * 86_400_000),
-    );
+    // Enrich every pending candidate that has no suppliers yet. (Week-queue
+    // rows live at most one ISO week, so supplier data can't go stale before a
+    // row leaves the queue — the old refresh-if-stale clause is gone, and
+    // sourcing must NOT touch date_scored: that clock drives the weekly queue.)
+    const targets = db.scored_candidates.filter((c) => c.status === "pending" && c.suppliers.length === 0);
     let found = 0;
     const updates: ScoredCandidate[] = [];
     for (const c of targets) {
       const suppliers = await findSuppliers(c.canonical_key, c.keyword ?? c.product_name, c.thumbnail_image_url, runIdx);
       found += suppliers.length;
-      updates.push({ ...c, suppliers, date_scored: new Date().toISOString() });
+      updates.push({ ...c, suppliers });
     }
     if (updates.length) await upsertCandidates(updates);
     run.stats.suppliers_found = found;

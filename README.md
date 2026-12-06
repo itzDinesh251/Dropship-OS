@@ -121,11 +121,19 @@ wholesale/dropship marketplaces only:
 
 - **Allowlist**: `aliexpress.com`, `cjdropshipping.com`, `spocket.co`, `zendrop.com`, `1688.com`, `alibaba.com`
 - **Denylist**: retailers (`amazon.com`, `walmart.com`, `target.com`, `ebay.com`, `etsy.com`, …)
-  and influencer/creator storefronts (`myshopify.com`, `stan.store`, `beacons.ai`, `gumroad.com`, …)
+  and influencer/creator storefronts (`myshopify.com`, `shopify.com`, `stan.store`,
+  `beacons.ai`, `gumroad.com`, `linktr.ee`, `poshmark.com`, `depop.com`)
 
-Each match captures `supplier_name, supplier_url, price, MOQ, shipping_time, rating,
-sold_count`. Multiple matches are ranked by the spec formula **`rating × sold_count / price`**
-and the **top 3** are attached to the row as `supplier_1_link`, `supplier_1_price`, … (`src/lib/sourcing.ts`).
+Domain matching is **boundary-safe** (deny wins; `m.aliexpress.com` passes,
+`evilaliexpress.com` and `aliexpress.com.evil.com` do not) and fails closed on
+unparseable URLs. Each match captures `supplier_name, supplier_url, price, MOQ,
+shipping_time, rating, sold_count`. Multiple matches are ranked by the spec
+formula **`rating × sold_count / price`** and the **top 3** are attached to the
+row as `supplier_1_link`, `supplier_1_price`, … (`src/lib/sourcing.ts`). Ranking
+is honest: missing/zero price or absent ratings/sold counts rank **last**, never
+fabricated. (The formula is currency-blind by spec — `currency` is captured for
+the reviewer.) Supplier data survives re-scoring; demo suppliers appear in demo
+mode only — live mode with empty results stays empty and retries next run.
 
 ### Stage 4 — Review dashboard (human-in-the-loop)
 
