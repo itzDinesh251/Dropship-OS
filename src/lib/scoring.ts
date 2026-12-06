@@ -30,14 +30,18 @@ function clamp01(x: number): number {
 function trendMomentumFor(product: MergedProduct, signals: TrendSignal[]): number {
   const kw = (product.keyword ?? "").toLowerCase().trim();
   const name = product.canonical_name.toLowerCase();
-  const hit =
-    // exact keyword
-    signals.find((s) => s.keyword.toLowerCase() === kw) ??
-    // fuzzy keyword containment (handles Reddit titles vs clean search terms)
-    signals.find((s) => kw.includes(s.keyword.toLowerCase()) || s.keyword.toLowerCase().includes(kw)) ??
-    // signal keyword appearing in the product name
-    signals.find((s) => name.includes(s.keyword.toLowerCase()));
-  return hit ? clamp01(hit.momentum / 100) : 0;
+  let best = 0;
+  for (const s of signals) {
+    const k = s.keyword.toLowerCase().trim();
+    if (k.length < 3) continue; // tiny keywords would match everything
+    const match =
+      k === kw ||
+      (kw.length >= 3 && (kw.includes(k) || k.includes(kw))) ||
+      name.includes(k);
+    // Multiple signals can match — take the strongest evidence, not the first.
+    if (match) best = Math.max(best, clamp01(s.momentum / 100));
+  }
+  return best;
 }
 
 export function scoreProducts(
@@ -48,7 +52,7 @@ export function scoreProducts(
   const threshold = opts?.threshold ?? config.scoreThreshold;
   const topN = opts?.topN ?? config.topNPerWeek;
 
-  // Cohort-normalized growth (log scale against the fastest-growing product).
+  // Cohort-normalized growth (log scale).
   // NOTE: `current` is the SUM of engagement across merged rows, so the
   // baseline must be the SUM of per-row baselines too (not an average) —
   // otherwise multi-item clusters get inflated growth.
@@ -58,8 +62,11 @@ export function scoreProducts(
     const days = Math.max(1, (Date.now() - new Date(p.first_seen).getTime()) / 86_400_000);
     return Math.max(0, current - baseline) / days;
   });
-  const maxGrowth = Math.max(1, ...rawGrowth);
-  const norm = (g: number) => clamp01(Math.log10(1 + g) / Math.log10(1 + maxGrowth));
+  // Normalize against the 90th-percentile growth, not the raw max: one runaway
+  // outlier must not crush every other product's growth term.
+  const sortedGrowth = [...rawGrowth].sort((a, b) => a - b);
+  const ref = Math.max(1, sortedGrowth[Math.round(0.9 * (sortedGrowth.length - 1))] ?? 1);
+  const norm = (g: number) => clamp01(Math.log10(1 + g) / Math.log10(1 + ref));
 
   const scored: ScoredCandidate[] = products.map((p, idx) => {
     const engagement_growth_rate = norm(rawGrowth[idx]);

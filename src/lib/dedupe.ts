@@ -1,7 +1,8 @@
 // Stage 2 — Deduplication & scoring.
-// Dedup: perceptual thumbnail hash (aHash, Hamming distance) + fuzzy product
-// name matching (token Jaccard × Levenshtein), since the same product shows up
-// under different names on different platforms. Union-find clusters items.
+// Dedup: perceptual thumbnail hash (DCT pHash, Hamming distance) + fuzzy
+// product name matching (token Jaccard × Levenshtein), since the same product
+// shows up under different names on different platforms. Union-find clusters
+// items.
 
 import type { EngagementMetrics, MergedProduct, RawTrendItem } from "./types";
 import { perceptualHash, hamming } from "./imagehash";
@@ -38,7 +39,7 @@ function levenshteinRatio(a: string, b: string): number {
   if (!a || !b) return 0;
   const m = a.length;
   const n = b.length;
-  if (m > 120 || n > 120) return 0;
+  if (m > 250 || n > 250) return 0;
   const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
   for (let i = 1; i <= m; i++) {
     let prev = dp[0];
@@ -66,12 +67,25 @@ interface HashedItem {
 function linked(a: HashedItem, b: HashedItem): boolean {
   const sim = nameSimilarity(a.item.product_name, b.item.product_name);
   if (sim >= 0.72) return true; // fuzzy name match
-  if (a.hash && b.hash && hamming(a.hash, b.hash) <= 8 && sim >= 0.3) return true; // same photo
+  if (a.hash && b.hash && hamming(a.hash, b.hash) <= 10 && sim >= 0.3) return true; // same photo (band 10: realistic thumb crops)
   return false;
 }
 
+function fnv1a(s: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36).slice(0, 4);
+}
+
 function slug(name: string): string {
-  return normalizeName(name).replace(/\s+/g, "-").slice(0, 48) || "product";
+  const base = normalizeName(name).replace(/\s+/g, "-");
+  if (!base) return "product";
+  // Truncation must not merge two different products into one candidate id —
+  // append a stable hash suffix whenever the name is cut.
+  return base.length <= 48 ? base : `${base.slice(0, 48)}-${fnv1a(base)}`;
 }
 
 function sumMetrics(items: RawTrendItem[]): EngagementMetrics {

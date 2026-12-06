@@ -1,6 +1,15 @@
-// Perceptual image hashing (average hash, aHash) using pure-JS decoders so the
-// pipeline has zero native dependencies. Used by Stage 2 dedup: the same
-// product photo on TikTok, IG and Pinterest hashes to nearly identical values.
+// Perceptual image hashing (DCT pHash) using pure-JS decoders so the pipeline
+// has zero native dependencies. Used by Stage 2 dedup: the same product photo
+// on TikTok, IG and Pinterest hashes to nearly identical values.
+//
+// Algorithm (standard pHash):
+//   1. decode JPEG/PNG → RGBA
+//   2. center-crop to a square (robust to aspect-ratio differences)
+//   3. box-downsample to 32×32 grayscale
+//   4. 2D DCT-II, keep the 8×8 low-frequency block
+//   5. threshold at the median → 64-bit hash
+// Hashes are version-prefixed ("p2:…") so values from different algorithms are
+// never compared (hamming → Infinity, degrades to name matching).
 
 import { promises as fs } from "fs";
 import path from "path";
@@ -34,12 +43,24 @@ function decodeImage(buf: Buffer): Rgba | null {
   return null; // webp/gif/etc. → skip hash, fall back to name matching
 }
 
-/** 8x8 average hash as a 64-char bitstring. */
-function aHash(img: Rgba): string {
-  const N = 8;
+function centerSquare(img: Rgba): Rgba {
+  const s = Math.min(img.width, img.height);
+  if (s === img.width && s === img.height) return img;
+  const x0 = Math.floor((img.width - s) / 2);
+  const y0 = Math.floor((img.height - s) / 2);
+  const data = new Uint8Array(s * s * 4);
+  for (let y = 0; y < s; y++) {
+    const src = ((y + y0) * img.width + x0) * 4;
+    data.set(img.data.subarray(src, src + s * 4), y * s * 4);
+  }
+  return { width: s, height: s, data };
+}
+
+/** Box-downsample the (square) image to N×N grayscale. */
+function grayGrid(img: Rgba, N: number): Float64Array {
+  const out = new Float64Array(N * N);
   const cellW = img.width / N;
   const cellH = img.height / N;
-  const gray: number[] = [];
   for (let cy = 0; cy < N; cy++) {
     for (let cx = 0; cx < N; cx++) {
       const x0 = Math.floor(cx * cellW);
@@ -55,15 +76,62 @@ function aHash(img: Rgba): string {
           count++;
         }
       }
-      gray.push(count > 0 ? sum / count : 0);
+      out[cy * N + cx] = count > 0 ? sum / count : 0;
     }
   }
-  const mean = gray.reduce((a, b) => a + b, 0) / gray.length;
-  return gray.map((v) => (v > mean ? "1" : "0")).join("");
+  return out;
+}
+
+// Precomputed DCT-II cosine table: cos[ k*N + n ] = cos(π/N · (n+0.5) · k)
+const N32 = 32;
+const COS = (() => {
+  const t = new Float64Array(N32 * N32);
+  for (let k = 0; k < N32; k++) {
+    for (let n = 0; n < N32; n++) {
+      t[k * N32 + n] = Math.cos((Math.PI / N32) * (n + 0.5) * k);
+    }
+  }
+  return t;
+})();
+
+function dct1d(row: Float64Array, offset: number, stride: number): Float64Array {
+  const out = new Float64Array(N32);
+  for (let k = 0; k < N32; k++) {
+    let s = 0;
+    for (let n = 0; n < N32; n++) s += row[offset + n * stride] * COS[k * N32 + n];
+    out[k] = s;
+  }
+  return out;
+}
+
+/** 64-bit DCT perceptual hash as "p2:" + bitstring. */
+function pHash(img: Rgba): string {
+  const gray = grayGrid(centerSquare(img), N32);
+  // DCT along rows
+  const rows: Float64Array[] = [];
+  for (let y = 0; y < N32; y++) rows.push(dct1d(gray, y * N32, 1));
+  // DCT along columns of the row-DCTs
+  const cols: Float64Array[] = [];
+  const colInput = new Float64Array(N32 * N32);
+  for (let y = 0; y < N32; y++) colInput.set(rows[y], y * N32);
+  for (let x = 0; x < N32; x++) cols.push(dct1d(colInput, x, N32));
+  // 8×8 low-frequency block (cols[k][y] holds freq k of column y's DCT… transpose)
+  const low: number[] = [];
+  for (let fy = 0; fy < 8; fy++) {
+    for (let fx = 0; fx < 8; fx++) {
+      low.push(cols[fx][fy]);
+    }
+  }
+  const sorted = [...low].sort((a, b) => a - b);
+  const median = (sorted[31] + sorted[32]) / 2;
+  return "p2:" + low.map((v) => (v > median ? "1" : "0")).join("");
 }
 
 export function hamming(a: string, b: string): number {
+  if (!a || !b) return Infinity;
   if (a.length !== b.length) return Infinity;
+  // Different algorithm versions are incomparable.
+  if (a.slice(0, 3) !== b.slice(0, 3)) return Infinity;
   let d = 0;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) d++;
   return d;
@@ -94,7 +162,7 @@ export async function perceptualHash(urlOrPath: string): Promise<string | null> 
   if (hashCache.has(urlOrPath)) return hashCache.get(urlOrPath)!;
   const buf = await loadBuffer(urlOrPath);
   const img = buf ? decodeImage(buf) : null;
-  const hash = img ? aHash(img) : null;
+  const hash = img ? pHash(img) : null;
   // Only cache successes — a transient fetch/decode failure must stay retryable.
   if (hash) hashCache.set(urlOrPath, hash);
   return hash;

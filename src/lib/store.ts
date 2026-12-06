@@ -141,22 +141,68 @@ export async function updateCandidate(
   return db.scored_candidates[idx];
 }
 
+function idOverlap(a: string[], b: string[]): number {
+  if (!a.length || !b.length) return 0;
+  const sa = new Set(a);
+  const sb = new Set(b);
+  let inter = 0;
+  for (const x of sb) if (sa.has(x)) inter++;
+  return inter / (sa.size + sb.size - inter);
+}
+
 /**
  * Reconcile Scored_Candidates with the latest scored set (spec: "keep only
  * items scoring above threshold"). Pending rows that dropped out are removed;
  * reviewed rows (approved/rejected) are kept as history.
+ *
+ * Cluster-composition changes rename canonical ids (a longer-named row joining
+ * a cluster changes its slug) — each new candidate first adopts the id of the
+ * best-overlapping existing row (≥0.5 of merged_item_ids), so review status
+ * and import records survive. upsertCandidates then preserves status/import
+ * for matching ids.
  */
 export async function reconcileCandidates(scored: ScoredCandidate[]): Promise<{ kept: number; dropped: number }> {
   const db = await getDb();
-  const keptIds = new Set(scored.map((c) => c.id));
+  const existing = [...db.scored_candidates];
+  const used = new Set<string>();
+
+  const adopted = scored.map((c) => {
+    if (existing.some((e) => e.id === c.id) && !used.has(c.id)) {
+      used.add(c.id);
+      return c;
+    }
+    let best: ScoredCandidate | null = null;
+    let bestScore = 0;
+    for (const e of existing) {
+      if (used.has(e.id)) continue;
+      const overlap = idOverlap(e.merged_item_ids, c.merged_item_ids);
+      // Prefer adopting a reviewed row when overlaps tie.
+      const score = overlap + (e.status !== "pending" ? 0.01 : 0);
+      if (overlap >= 0.5 && score > bestScore) {
+        best = e;
+        bestScore = score;
+      }
+    }
+    if (!best) return c;
+    used.add(best.id);
+    return {
+      ...c,
+      id: best.id,
+      first_seen: new Date(
+        Math.min(new Date(best.first_seen).getTime(), new Date(c.first_seen).getTime()),
+      ).toISOString(),
+    };
+  });
+
+  const keptIds = new Set(adopted.map((c) => c.id));
   let dropped = 0;
   db.scored_candidates = db.scored_candidates.filter((c) => {
     if (keptIds.has(c.id) || c.status !== "pending") return true;
     dropped++;
     return false;
   });
-  await upsertCandidates(scored);
-  return { kept: scored.length, dropped };
+  await upsertCandidates(adopted);
+  return { kept: adopted.length, dropped };
 }
 
 /** Drop raw feed rows older than maxAgeDays (bounds storage + Stage 2 scan cost). */
