@@ -70,7 +70,16 @@ def score_products(
         baseline = sum(i.get("baseline_engagement_score") or 0 for i in p["items"])
         first_seen = p.get("first_seen_ts") or now
         days = max(1.0, (now - first_seen) / 86400.0)
-        raw_growth.append(max(0.0, current - baseline) / days)
+        delta = current - baseline
+        if delta <= 0 and (now - first_seen) < 86400.0:
+            # Brand-new arrival (its baseline was seeded in this very run, so
+            # there is no time-series to measure yet): rank it on engagement
+            # VOLUME instead — an exploding product that just appeared must
+            # never score 0 growth merely for being new. From its second day
+            # on, real delta-against-baseline growth takes over.
+            raw_growth.append(current / days)
+        else:
+            raw_growth.append(max(0.0, delta) / days)
 
     # Normalize against the 90th-percentile growth, not the raw max: one
     # runaway outlier must not crush every other product's growth term.

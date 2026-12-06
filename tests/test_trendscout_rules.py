@@ -211,3 +211,58 @@ def test_slug_truncation_keeps_ids_distinct():
     long_b = "a very long product name that definitely exceeds the forty eight character limit for sure bbb"
     assert slug(long_a) != slug(long_b)
     assert len(slug(long_a).split("-")[-1]) == 4  # hash suffix when truncated
+
+
+# ── first-run growth fallback: new arrivals rank on VOLUME, not zero-growth ─
+
+
+def _new_arrival(views, platforms, key, now):
+    from trendscout.scoring import engagement_score
+
+    em = {"views": views, "likes": views // 10, "comments": views // 100,
+          "shares": views // 200, "sold": 0}
+    return {
+        "id": f"row-{key}", "canonical_key": key, "canonical_name": f"Product {key}",
+        "keyword": "test keyword", "engagement_metrics": em, "platforms": set(platforms),
+        "first_seen_ts": now, "content_links": ["https://www.tiktok.com/@x/video/1"],
+        "thumbnail_image_url": "",
+        # baseline seeded at first sight == current engagement (run-1 reality)
+        "items": [{"id": f"row-{key}", "baseline_engagement_score": round(engagement_score(em))}],
+    }
+
+
+def test_first_run_new_arrivals_can_pass_threshold_on_volume():
+    """Run #1 must NOT yield an empty review sheet: rows whose baselines were
+    seeded in the same run are ranked on engagement volume."""
+    import time
+
+    from trendscout.scoring import score_products
+
+    now = time.time()
+    rows = [
+        _new_arrival(500_000, ["tiktok", "instagram", "pinterest"], "a", now),
+        _new_arrival(200_000, ["tiktok", "reddit"], "b", now),
+    ]
+    out = score_products(rows, [], threshold=0.5, top_n=20, now=now)
+    assert len(out) >= 1  # the 3-platform arrival clears 0.5 on volume+cross
+    assert out[0]["scores"]["total"] >= 0.5
+
+
+def test_stale_flat_rows_still_score_zero_growth():
+    """Rows first seen >1 day ago with no growth since baseline keep growth 0
+    (volume must not resurrect stagnant products forever)."""
+    import time
+
+    from trendscout.scoring import engagement_score, score_products
+
+    now = time.time()
+    em = {"views": 500_000, "likes": 50_000, "comments": 5_000, "shares": 2_500, "sold": 0}
+    stale = {
+        "id": "row-s", "canonical_key": "s", "canonical_name": "Stale", "keyword": "k",
+        "engagement_metrics": em, "platforms": {"tiktok", "instagram", "pinterest"},
+        "first_seen_ts": now - 3 * 86400, "content_links": ["https://x/1"],
+        "thumbnail_image_url": "",
+        "items": [{"id": "row-s", "baseline_engagement_score": round(engagement_score(em))}],
+    }
+    out = score_products([stale], [], threshold=0.0, top_n=20, now=now)
+    assert out[0]["scores"]["engagement_growth_rate"] == 0.0
