@@ -13,3 +13,4 @@ data/
 tsconfig.tsbuildinfo
 next-env.d.ts
 tmp-selftest/
+.venv/

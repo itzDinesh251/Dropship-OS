@@ -226,6 +226,39 @@ use n8n if you prefer external orchestration with Airtable as the review surface
 - **Demo mode is stateful**: repeated runs grow engagement, new "emerging" products
   surface over subsequent runs, and review decisions persist.
 
+## Trend Discovery Pipeline (Python)
+
+A standalone Python package (`trend_discovery/`) that discovers trending/viral
+products and feeds the agent — six sources, one schema, one score, one store:
+
+| Source | What it pulls | Method |
+| --- | --- | --- |
+| TikTok Creative Center | popular hashtags (7-day) | Creative Radar API |
+| Google Trends | rising queries + daily trends | explore → related-searches widget |
+| Reddit | rising posts in r/dropship, r/ecommerce, … | PRAW (if keys set) or public JSON |
+| Amazon Movers & Shakers | biggest sales-rank jumps | HTML parse (best-effort) |
+| Pinterest Trends | trending searches/interests | page data-blob parse (best-effort) |
+| YouTube | trending videos | `ytInitialData` parse, or Data API v3 |
+
+- **Unified schema**: `{keyword, platform, category, volume_estimate, growth_rate,
+  competition, timestamp, metadata}`
+- **Score** = `growth_rate × 0.4 + volume × 0.3 + (1 − competition) × 0.3`, with
+  growth normalized via a saturating curve and volume on a log10 scale
+- **SQLite dedup** on `(keyword, platform, UTC day)`: re-runs update the row
+  (max volume/growth/score, `times_seen += 1`) instead of inserting duplicates
+- **Resilient**: per-domain 1–2 s rate limiting, exponential backoff (3 retries,
+  1 → 2 → 4 s), `TrendBot/1.0` User-Agent, and per-source failure isolation —
+  one dead source logs a warning and the run continues
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python run_pipeline.py --limit 15 --export trends.json
+.venv/bin/python -m pytest tests/ -q        # 29 tests
+```
+
+Optional env: `REDDIT_CLIENT_ID` / `REDDIT_CLIENT_SECRET` (PRAW),
+`YOUTUBE_API_KEY` (official API instead of page scrape).
+
 ## Project layout
 
 ```
