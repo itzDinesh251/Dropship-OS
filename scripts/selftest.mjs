@@ -1,11 +1,13 @@
-// Stage 2 self-test: pHash robustness + candidate identity adoption.
-// Run: node --experimental-strip-types scripts/selftest.mjs
+// Stage 2 self-test: pHash robustness + candidate identity adoption + weekly
+// queue semantics + representative-name hygiene.
+// Run: node --experimental-strip-types --import ./scripts/register-ts.mjs scripts/selftest.mjs
 
 process.env.DATA_DIR = `/tmp/trendscout-selftest-${Date.now()}`;
 
 const { promises: fs } = await import("fs");
 const jpeg = (await import("jpeg-js")).default;
 const { perceptualHash, hamming } = await import("../src/lib/imagehash.ts");
+const { mergeRawItems } = await import("../src/lib/dedupe.ts");
 const store = await import("../src/lib/store.ts");
 
 let pass = 0;
@@ -57,6 +59,36 @@ const hCrop = await perceptualHash("tmp-selftest/crop.jpg");
 const dCrop = hamming(h1, hCrop);
 check("robust to thumbnail crop ≤10% edges (≤12)", dCrop <= 12, `d=${dCrop}`);
 
+// 2c. cross-platform thumbnails: a 1:1 thumb and a 2:3 thumb of the SAME
+// portrait photo must hash close together (both square out to the same center).
+const pw = img.height, ph = img.width; // transpose → portrait 2:3
+const portrait = new Uint8Array(pw * ph * 4);
+for (let y = 0; y < ph; y++) {
+  for (let x = 0; x < pw; x++) {
+    const src = (x * img.width + y) * 4;
+    const dst = (y * pw + x) * 4;
+    portrait[dst] = img.data[src];
+    portrait[dst + 1] = img.data[src + 1];
+    portrait[dst + 2] = img.data[src + 2];
+    portrait[dst + 3] = img.data[src + 3];
+  }
+}
+const reP = jpeg.encode({ data: portrait, width: pw, height: ph }, 70);
+await fs.writeFile("tmp-selftest/portrait23.jpg", reP.data);
+const hPortrait = await perceptualHash("tmp-selftest/portrait23.jpg");
+// 1:1 platform thumb = center square of the same photo
+const sq = new Uint8Array(pw * pw * 4);
+const sy = Math.floor((ph - pw) / 2);
+for (let y = 0; y < pw; y++) {
+  const src = ((y + sy) * pw) * 4;
+  sq.set(portrait.subarray(src, src + pw * 4), y * pw * 4);
+}
+const reS = jpeg.encode({ data: sq, width: pw, height: pw }, 70);
+await fs.writeFile("tmp-selftest/portrait11.jpg", reS.data);
+const hSquare = await perceptualHash("tmp-selftest/portrait11.jpg");
+const dAspect = hamming(hPortrait, hSquare);
+check("1:1 vs 2:3 thumbs of same photo hash together (≤4)", dAspect <= 4, `d=${dAspect}`);
+
 // ── 3. Hash-version safety ──────────────────────────────────────────────────
 check(
   "legacy/other-algo hashes incomparable",
@@ -64,7 +96,7 @@ check(
 );
 
 // ── 4. Candidate identity adoption (review continuity) ─────────────────────
-const mk = (id, name, itemIds) => ({
+const mk = (id, name, itemIds, opts = {}) => ({
   id,
   product_name: name,
   canonical_key: id,
@@ -72,13 +104,13 @@ const mk = (id, name, itemIds) => ({
   content_links: [],
   thumbnail_image_url: THUMB,
   engagement_metrics: { views: 100 },
-  scores: { engagement_growth_rate: 0.5, cross_platform_mentions: 0.5, google_trends_momentum: 0.5, total: 0.5 },
+  scores: { engagement_growth_rate: 0.5, cross_platform_mentions: 0.5, google_trends_momentum: 0.5, total: opts.total ?? 0.5 },
   suppliers: [],
   status: "pending",
   merged_item_ids: itemIds,
   first_seen: "2026-12-01T00:00:00.000Z",
   last_seen: "2026-12-06T00:00:00.000Z",
-  date_scored: new Date().toISOString(),
+  date_scored: opts.dateScored ?? new Date().toISOString(),
 });
 
 await store.upsertCandidates([mk("cand_old", "LED Sunset Lamp", ["a", "b", "c"])]);
@@ -105,6 +137,64 @@ await store.reconcileCandidates([mk("cand_fresh", "Neck Fan", ["x", "y"])]);
 const db2 = await store.getDb();
 check("unrelated cluster gets a fresh id", db2.scored_candidates.some((c) => c.id === "cand_fresh"));
 check("old reviewed row untouched", db2.scored_candidates.find((c) => c.id === "cand_old")?.status === "approved");
+
+// ── 5. Weekly queue semantics ("top 20 per week above a threshold") ─────────
+const lastWeekIso = new Date(Date.now() - 9 * 86_400_000).toISOString();
+await store.upsertCandidates([
+  mk("cand_week_old", "Old Week Item", ["o1"], { dateScored: lastWeekIso, total: 0.95 }),
+  mk("cand_week_now", "This Week Item", ["w1"], { total: 0.7 }),
+]);
+const resWeek = await store.reconcileCandidates(
+  [mk("cand_hot_new", "Hot New Item", ["h1"], { total: 0.8 })],
+  { topN: 20 },
+);
+const idsW = (await store.getDb()).scored_candidates.map((c) => c.id);
+check("new scored row kept", idsW.includes("cand_hot_new"));
+check("this-week pending carried over when a run skips it", idsW.includes("cand_week_now"), idsW.join(","));
+check("prior-week unreviewed row drops", !idsW.includes("cand_week_old"));
+check("weekRetained reports carry-over", resWeek.weekRetained >= 1, `n=${resWeek.weekRetained}`);
+
+// the weekly queue keeps the week's TOP_N by score — not everything
+await store.reconcileCandidates(
+  [
+    mk("cand_cap_a", "Cap A", ["ca"], { total: 0.9 }),
+    mk("cand_cap_b", "Cap B", ["cb"], { total: 0.6 }),
+  ],
+  { topN: 2 },
+);
+const capIds = (await store.getDb()).scored_candidates.map((c) => c.id);
+check(
+  "weekly cap keeps the week's top-N by score",
+  capIds.includes("cand_cap_a") && capIds.includes("cand_hot_new"),
+  capIds.join(","),
+);
+check("weekly cap drops lowest-scored pending", !capIds.includes("cand_fresh") && !capIds.includes("cand_cap_b"));
+check("reviewed rows survive the cap", capIds.includes("cand_old"));
+
+// ── 6. Representative-name hygiene (flows into display + import title) ─────
+const sharedHash = "p2:" + "0101".repeat(16);
+const rawRow = (id, name) => ({
+  id,
+  product_name: name,
+  source_platform: "TikTok",
+  content_url: `https://example.com/${id}`,
+  engagement_metrics: { views: 1000, likes: 10 },
+  thumbnail_image_url: "tmp-selftest/bright.jpg",
+  date_scraped: new Date().toISOString(),
+  date_first_seen: new Date().toISOString(),
+  image_hash: sharedHash,
+  keyword: "led sunset projection lamp",
+});
+const clusters = await mergeRawItems([
+  rawRow("r1", "LED Sunset Projection Lamp"),
+  rawRow("r2", "LED Sunset Projection Lamp with Remote Control 2024 New Hot Sale Free Shipping Best Quality Top"),
+]);
+check("paragraph name joins cluster via same photo", clusters.length === 1);
+check(
+  "clean title wins representative slot",
+  clusters[0]?.canonical_name === "LED Sunset Projection Lamp",
+  clusters[0]?.canonical_name,
+);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail > 0 ? 1 : 0);

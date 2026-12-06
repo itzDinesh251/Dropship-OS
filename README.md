@@ -24,7 +24,7 @@ npm install
 npm run dev          # → http://localhost:3000
 
 # Stage 2 integrity self-test (pHash robustness + review-continuity):
-node --experimental-strip-types scripts/selftest.mjs
+node --experimental-strip-types --import ./scripts/register-ts.mjs scripts/selftest.mjs
 ```
 
 That's it — with no API keys the app runs in **DEMO mode** with a realistic seeded
@@ -69,18 +69,21 @@ Every item is normalized into one schema and appended to **`Raw_Trend_Feed`**:
 
 - **Perceptual hash**: thumbnails are decoded (pure-JS jpeg/png) and hashed with
   a **DCT pHash** (center-crop square → 32×32 grayscale → DCT → 8×8 low-frequency
-  block → median threshold, `"p2:"`-versioned). Hamming distance ≤ 10 flags the
-  same product photo across platforms (`src/lib/imagehash.ts`). Hashes are
-  computed **at ingest** and persisted on each row, so later runs never re-fetch
-  thumbnails; hashes from older algorithm versions are never compared (they
-  fall back to name matching until re-ingested).
+  block → median threshold, `"p2:"`-versioned). Hamming distance ≤ 12 flags the
+  same product photo across platforms (`src/lib/imagehash.ts`) — the center-crop
+  step makes 1:1 and 2:3 platform thumbnails of the same photo hash together.
+  Hashes are computed **at ingest** and persisted on each row, so later runs
+  never re-fetch thumbnails; hashes from older algorithm versions are never
+  compared (they fall back to name matching until re-ingested).
 - **Fuzzy name matching**: token Jaccard + Levenshtein ratio (≥ 0.72) catches the
   same product under different names ("Heatless Curling Rod Headband" vs
   "Heatless Curling Set"). Union-find clusters both signals (`src/lib/dedupe.ts`).
-  Candidate ids are stable across runs: when a cluster's shape changes (a longer
-  name joins), the candidate **adopts the id of the overlapping previous
-  candidate** (≥ 0.5 of `merged_item_ids`), so review status and import records
-  survive.
+  The cluster's representative name prefers clean product titles (≤ 8 words) over
+  UGC/Reddit title paragraphs — it becomes the dashboard label **and the Shopify
+  import title**. Candidate ids are stable across runs: when a cluster's shape
+  changes (a longer name joins), the candidate **adopts the id of the overlapping
+  previous candidate** (≥ 0.5 of `merged_item_ids`), so review status and import
+  records survive.
 - **Weighted score** (`src/lib/scoring.ts`):
 
   ```
@@ -95,9 +98,12 @@ Every item is normalized into one schema and appended to **`Raw_Trend_Feed`**:
   Trends / Amazon signals captured in Stage 1 (best matching signal wins). Only
   items above `SCORE_THRESHOLD` (default
   0.35) survive, capped at `TOP_N_PER_WEEK` (default 20) → **`Scored_Candidates`**.
-  The candidate table is **reconciled** every run: pending rows that fall below
-  the gate are removed (spec: "keep only items scoring above threshold"), while
-  reviewed (approved/rejected) rows are kept as history.
+  The candidate table is **reconciled** every run with weekly queue semantics
+  (spec: "keep the top 20 candidates per week above a threshold"): the pending
+  review queue holds the current ISO week's top `TOP_N_PER_WEEK` by score —
+  candidates scored earlier in the week stay reviewable even if a later run
+  doesn't re-surface them (no intra-week churn loss), unreviewed rows from
+  earlier weeks drop, and reviewed (approved/rejected) rows are kept as history.
 - **Retention**: raw rows older than `RAW_RETENTION_DAYS` (default 45) are pruned
   after discovery, bounding storage and keeping the O(n²) cluster scan fast.
 
@@ -208,7 +214,11 @@ function doPost(e) {
 workflow with labeled sticky notes per stage:
 
 1. **Schedule Trigger** (daily 06:00) → parallel **Apify HTTP calls** per source
-2. **Merge → Code node** (dedupe + weighted score) → **Airtable `Scored_Candidates`**
+2. **Merge → Code node** (dedupe + weighted score) → **Airtable `Scored_Candidates`** —
+   the code node mirrors the app engine: union-find over fuzzy name similarity
+   (Jaccard + Levenshtein) and perceptual-hash Hamming distance on the
+   precomputed `image_hash` field, baseline-summed growth rate, max trend
+   momentum, threshold + top-20
 3. **Reverse image search HTTP** → Code node (allowlist/denylist + `rating×sold/price`
    ranking) → Airtable `supplier_N_*` columns
 4. **Webhook `trendscout-approve`** → AutoDS/DSers import HTTP node

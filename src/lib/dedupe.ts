@@ -67,7 +67,7 @@ interface HashedItem {
 function linked(a: HashedItem, b: HashedItem): boolean {
   const sim = nameSimilarity(a.item.product_name, b.item.product_name);
   if (sim >= 0.72) return true; // fuzzy name match
-  if (a.hash && b.hash && hamming(a.hash, b.hash) <= 10 && sim >= 0.3) return true; // same photo (band 10: realistic thumb crops)
+  if (a.hash && b.hash && hamming(a.hash, b.hash) <= 12 && sim >= 0.3) return true; // same photo (band 12: realistic thumb crops/trim)
   return false;
 }
 
@@ -86,6 +86,25 @@ function slug(name: string): string {
   // Truncation must not merge two different products into one candidate id —
   // append a stable hash suffix whenever the name is cut.
   return base.length <= 48 ? base : `${base.slice(0, 48)}-${fnv1a(base)}`;
+}
+
+/**
+ * Representative item for a cluster. The chosen name becomes the candidate's
+ * display name AND the Shopify import title, so UGC/Reddit title paragraphs
+ * must not win: prefer names that look like product titles (≤ 8 words,
+ * ≤ 48 chars), longest of those (most descriptive); if none qualify, take the
+ * shortest raw name (least noise).
+ */
+function representative(group: RawTrendItem[]): RawTrendItem {
+  const isClean = (n: string) => n.trim().split(/\s+/).length <= 8 && n.length <= 48;
+  return [...group].sort((a, b) => {
+    const ac = isClean(a.product_name);
+    const bc = isClean(b.product_name);
+    if (ac !== bc) return ac ? -1 : 1;
+    return ac
+      ? b.product_name.length - a.product_name.length // clean: longest wins
+      : a.product_name.length - b.product_name.length; // noisy: shortest wins
+  })[0];
 }
 
 function sumMetrics(items: RawTrendItem[]): EngagementMetrics {
@@ -141,8 +160,9 @@ export async function mergeRawItems(items: RawTrendItem[]): Promise<MergedProduc
 
   const merged: MergedProduct[] = [];
   for (const group of groups.values()) {
-    // Representative name = longest product name in the cluster.
-    const rep = [...group].sort((a, b) => b.product_name.length - a.product_name.length)[0];
+    // Representative name: clean product titles beat UGC paragraphs (see
+    // representative() — the name flows into the Shopify import title).
+    const rep = representative(group);
     // Prefer the cleanest (shortest) search keyword in the cluster — post
     // titles (Reddit) are noisy and rarely match trend-signal keywords.
     const keyword = group

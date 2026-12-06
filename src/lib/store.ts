@@ -5,6 +5,7 @@
 import { promises as fs } from "fs";
 import path from "path";
 import { randomUUID } from "crypto";
+import { config } from "./env";
 import type {
   DigestRecord,
   PipelineRun,
@@ -151,19 +152,36 @@ function idOverlap(a: string[], b: string[]): number {
 }
 
 /**
- * Reconcile Scored_Candidates with the latest scored set (spec: "keep only
- * items scoring above threshold"). Pending rows that dropped out are removed;
- * reviewed rows (approved/rejected) are kept as history.
+ * Reconcile Scored_Candidates with the latest scored set.
  *
- * Cluster-composition changes rename canonical ids (a longer-named row joining
- * a cluster changes its slug) — each new candidate first adopts the id of the
- * best-overlapping existing row (≥0.5 of merged_item_ids), so review status
- * and import records survive. upsertCandidates then preserves status/import
- * for matching ids.
+ * Weekly queue semantics (spec: "keep the top 20 candidates per week above a
+ * threshold"):
+ *  - cluster-composition changes rename canonical ids — each new candidate
+ *    adopts the id of the best-overlapping existing row (≥0.5 of
+ *    merged_item_ids, reviewed rows preferred), so review status and import
+ *    records survive (upsertCandidates then preserves them);
+ *  - pending rows scored during the current ISO week remain reviewable even
+ *    when a later run doesn't re-surface them (no intra-week churn loss);
+ *  - the pending review queue is capped at TOP_N_PER_WEEK by score; rows from
+ *    earlier weeks that are still unreviewed drop out;
+ *  - reviewed rows (approved/rejected) are history and never dropped.
  */
-export async function reconcileCandidates(scored: ScoredCandidate[]): Promise<{ kept: number; dropped: number }> {
+export function isoWeekKey(d: Date): string {
+  const t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const day = t.getUTCDay() || 7;
+  t.setUTCDate(t.getUTCDate() + 4 - day); // Thursday of that ISO week
+  const yearStart = Date.UTC(t.getUTCFullYear(), 0, 1);
+  const week = Math.ceil(((t.getTime() - yearStart) / 86_400_000 + 1) / 7);
+  return `${t.getUTCFullYear()}-W${String(week).padStart(2, "0")}`;
+}
+
+export async function reconcileCandidates(
+  scored: ScoredCandidate[],
+  opts?: { topN?: number },
+): Promise<{ kept: number; dropped: number; weekRetained: number }> {
   const db = await getDb();
   const existing = [...db.scored_candidates];
+  const statusById = new Map(existing.map((e) => [e.id, e.status] as const));
   const used = new Set<string>();
 
   const adopted = scored.map((c) => {
@@ -194,15 +212,37 @@ export async function reconcileCandidates(scored: ScoredCandidate[]): Promise<{ 
     };
   });
 
-  const keptIds = new Set(adopted.map((c) => c.id));
+  // Weekly carry-over: pending rows scored this ISO week stay reviewable even
+  // when today's run doesn't re-surface them.
+  const adoptedIds = new Set(adopted.map((c) => c.id));
+  const nowWeek = isoWeekKey(new Date());
+  const weekKept = existing.filter(
+    (e) =>
+      !adoptedIds.has(e.id) &&
+      e.status === "pending" &&
+      isoWeekKey(new Date(e.date_scored)) === nowWeek,
+  );
+
+  // Cap the pending review queue at TOP_N_PER_WEEK (spec: "top 20 per week").
+  const isReviewed = (c: ScoredCandidate) => (statusById.get(c.id) ?? "pending") !== "pending";
+  const reviewedAdopted = adopted.filter(isReviewed);
+  const pendingQueue = [...adopted.filter((c) => !isReviewed(c)), ...weekKept].sort(
+    (a, b) => b.scores.total - a.scores.total,
+  );
+  const topN = opts?.topN ?? config.topNPerWeek;
+  const keptQueue = pendingQueue.slice(0, topN);
+  const weekRetained = weekKept.filter((w) => keptQueue.some((k) => k.id === w.id)).length;
+
+  const keepIds = new Set([...reviewedAdopted, ...keptQueue].map((c) => c.id));
   let dropped = 0;
   db.scored_candidates = db.scored_candidates.filter((c) => {
-    if (keptIds.has(c.id) || c.status !== "pending") return true;
+    if (keepIds.has(c.id) || c.status !== "pending") return true;
     dropped++;
     return false;
   });
-  await upsertCandidates(adopted);
-  return { kept: adopted.length, dropped };
+
+  await upsertCandidates([...reviewedAdopted, ...keptQueue]);
+  return { kept: reviewedAdopted.length + keptQueue.length, dropped, weekRetained };
 }
 
 /** Drop raw feed rows older than maxAgeDays (bounds storage + Stage 2 scan cost). */

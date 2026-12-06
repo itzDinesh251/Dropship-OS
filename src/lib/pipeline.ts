@@ -140,9 +140,9 @@ export async function runPipeline(opts: RunOptions = {}): Promise<PipelineRun> {
     const candidates = scoreProducts(merged, db.trend_signals);
     // Spec: "keep only items scoring above threshold" — pending rows that
     // dropped out are removed; reviewed rows survive as history.
-    const { kept, dropped } = await reconcileCandidates(candidates);
+    const { kept, dropped, weekRetained } = await reconcileCandidates(candidates);
     run.stats.candidates_total = kept;
-    return `${kept} kept, ${dropped} dropped`;
+    return `${kept} kept, ${dropped} dropped${weekRetained ? `, ${weekRetained} carried over from earlier this week` : ""}`;
   });
 
   // ── Stage 3 · Auto-sourcing ──────────────────────────────────────────────
