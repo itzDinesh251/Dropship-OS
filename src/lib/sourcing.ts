@@ -9,6 +9,7 @@
 import type { SupplierMatch } from "./types";
 import { config, pipelineMode } from "./env";
 import { demoSuppliersFor } from "./demo/seed";
+import { usdPrice, getUsdRates, type FxRates } from "./fx";
 
 export const ALLOWED_DOMAINS = [
   "aliexpress.com",
@@ -53,13 +54,16 @@ export function domainAllowed(url: string): boolean {
   return ALLOWED_DOMAINS.some(hit);
 }
 
-/** Spec ranking: (rating * sold_count / price). Unpriced/unknown data ranks last. */
+/** Spec ranking: (rating * sold_count / price), computed on the USD-normalized
+ *  price so mixed-currency quotes (CNY 1688 vs USD AliExpress) compare fairly.
+ *  Unpriced or unconvertible prices rank LAST (0) — never fabricate. */
 export function rankScore(s: SupplierMatch): number {
-  if (!(s.price > 0)) return 0; // formula undefined without a real price
-  return (s.rating * s.sold_count) / s.price;
+  const p = s.price_usd;
+  if (typeof p !== "number" || !(p > 0)) return 0; // formula undefined without a USD price
+  return (s.rating * s.sold_count) / p;
 }
 
-export function filterAndRank(matches: SupplierMatch[]): SupplierMatch[] {
+export function filterAndRank(matches: SupplierMatch[], rates: FxRates | null = null): SupplierMatch[] {
   const allowed = matches.filter((m) => domainAllowed(m.supplier_url));
   // Dedupe by URL (ignoring fragments)
   const seen = new Set<string>();
@@ -69,7 +73,9 @@ export function filterAndRank(matches: SupplierMatch[]): SupplierMatch[] {
     seen.add(k);
     return true;
   });
-  const scored = unique.map((m) => ({ ...m, rank_score: rankScore(m) }));
+  // Normalize every price to USD once, centrally (adapter + demo rows alike).
+  const converted = unique.map((m) => ({ ...m, price_usd: usdPrice(m.price, m.currency, rates) }));
+  const scored = converted.map((m) => ({ ...m, rank_score: rankScore(m) }));
   scored.sort((a, b) => b.rank_score - a.rank_score);
   const top = scored.slice(0, 3);
   // Normalize rank_score to 0..1 for display
@@ -116,7 +122,7 @@ function normalizeResult(r: Record<string, unknown>): SupplierMatch | null {
     supplier_domain: domain,
     supplier_url: url,
     price: asNum(r.price ?? r.minPrice ?? r.salePrice),
-    currency: String(r.currency ?? "USD"),
+    currency: String(r.currency ?? "USD").toUpperCase(),
     moq: asNum(r.moq ?? r.minOrderQuantity, 1),
     shipping_time: String(r.shippingTime ?? r.deliveryTime ?? r.shipping ?? "7-15 days"),
     // Rank-affecting fields default to 0 (rank last) — never fabricate
@@ -208,5 +214,10 @@ export async function findSuppliers(
     matches = demoSuppliersFor(canonicalKeyOrName, runIdx);
   }
 
-  return filterAndRank(matches);
+  // Cross-currency fairness: fetch free USD FX rates only when a non-USD quote
+  // is actually present (USD passes through without any rate). On failure the
+  // non-USD rows rank last — never compare raw numbers across currencies.
+  const needsFx = matches.some((m) => (m.currency || "USD").toUpperCase() !== "USD");
+  const rates = needsFx ? await getUsdRates() : null;
+  return filterAndRank(matches, rates);
 }

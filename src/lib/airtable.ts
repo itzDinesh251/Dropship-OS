@@ -66,7 +66,9 @@ export async function mirrorCandidates(cands: ScoredCandidate[]): Promise<void> 
         const supplierFields: Record<string, unknown> = {};
         c.suppliers.slice(0, 3).forEach((s, i) => {
           supplierFields[`supplier_${i + 1}_link`] = s.supplier_url;
-          supplierFields[`supplier_${i + 1}_price`] = s.price;
+          // Comparison price: USD-normalized when FX is known, raw otherwise —
+          // the formula ranks on USD, so the export should compare on USD too.
+          supplierFields[`supplier_${i + 1}_price`] = s.price_usd ?? s.price;
           supplierFields[`supplier_${i + 1}_name`] = s.supplier_name;
           supplierFields[`supplier_${i + 1}_moq`] = s.moq;
         });

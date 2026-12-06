@@ -66,6 +66,9 @@ export interface SupplierMatch {
   sold_count: number;
   /** rating * sold_count / price (spec ranking formula), normalized 0..1 */
   rank_score: number;
+  /** USD-normalized price (free FX rates). null = unpriced or unconvertible
+   *  (non-USD quote with no known rate) — such rows rank last. */
+  price_usd?: number | null;
   image_url?: string;
 }
 

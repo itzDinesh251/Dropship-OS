@@ -131,8 +131,13 @@ shipping_time, rating, sold_count`. Multiple matches are ranked by the spec
 formula **`rating × sold_count / price`** and the **top 3** are attached to the
 row as `supplier_1_link`, `supplier_1_price`, … (`src/lib/sourcing.ts`). Ranking
 is honest: missing/zero price or absent ratings/sold counts rank **last**, never
-fabricated. (The formula is currency-blind by spec — `currency` is captured for
-the reviewer.) Supplier data survives re-scoring; demo suppliers appear in demo
+fabricated. Prices are **normalized to USD before ranking** with free keyless FX
+rates (`open.er-api.com`, ECB via `frankfurter.app`; `src/lib/fx.ts`) — a ¥720
+quote and a $200 quote compare fairly ($100 vs $200). The policy never guesses:
+a non-USD price with no known rate converts to unknown and ranks **last**, and
+the dashboard still shows the raw quote (`720 CNY · unconverted`). Suggested
+retail on import is likewise computed from the USD-normalized cost. Supplier
+data survives re-scoring; demo suppliers appear in demo
 mode only — live mode with empty results stays empty and retries next run.
 
 ### Stage 4 — Review dashboard (human-in-the-loop)
@@ -205,7 +210,7 @@ Every pipeline run is mirrored into two tables — **`Raw_Trend_Feed`** and
   comments, shares, sold_count, thumbnail_image_url, seller_info, date_scraped`
 - **`Scored_Candidates`** — `product_name, platforms, content_url, score, engagement_growth_rate,
   cross_platform_mentions, google_trends_momentum, thumbnail_image_url, status, date_scored,
-  supplier_1_link, supplier_1_price, supplier_1_name, supplier_1_moq, … supplier_3_*`
+  supplier_1_link, supplier_1_price (USD-normalized), supplier_1_name, supplier_1_moq, … supplier_3_*`
 
 **Google Sheets** (`GOOGLE_SHEETS_WEBHOOK_URL`) — zero-infra mirror: create a Sheet
 with two tabs named `Raw_Trend_Feed` and `Scored_Candidates`, attach this Apps Script
@@ -234,8 +239,8 @@ workflow with labeled sticky notes per stage:
    (Jaccard + Levenshtein) and perceptual-hash Hamming distance on the
    precomputed `image_hash` field, baseline-summed growth rate, max trend
    momentum, threshold + top-20
-3. **Reverse image search HTTP** → Code node (allowlist/denylist + `rating×sold/price`
-   ranking) → Airtable `supplier_N_*` columns
+3. **Reverse image search HTTP** → Code node (allowlist/denylist + FX-normalized
+   `rating×sold/price` ranking) → Airtable `supplier_N_*` columns
 4. **Webhook `trendscout-approve`** → AutoDS/DSers import HTTP node
 5. **Digest code node** → Slack node (top 5 + dashboard link)
 

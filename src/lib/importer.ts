@@ -8,7 +8,15 @@ import { config } from "./env";
 
 export function buildDraftProduct(c: ScoredCandidate): Record<string, unknown> {
   const top = c.suppliers[0];
-  const price = top?.price ?? 10;
+  // Keystone markup is computed on the USD-normalized cost — a ¥720 quote must
+  // not become "$1,800 retail". Unconvertible costs fall back to the $10 base.
+  const costUsd =
+    top && typeof top.price_usd === "number" && top.price_usd > 0
+      ? top.price_usd
+      : top && String(top.currency ?? "USD").toUpperCase() === "USD" && top.price > 0
+        ? top.price
+        : null;
+  const price = costUsd ?? 10;
   // Simple keystone markup for suggested retail (cost × 2.5, charm pricing).
   const suggestedRetail = Math.max(9.99, Math.round(price * 2.5 * 100) / 100 - 0.01);
   const views = c.engagement_metrics.views ?? 0;
@@ -24,7 +32,8 @@ export function buildDraftProduct(c: ScoredCandidate): Record<string, unknown> {
     images: [c.thumbnail_image_url, ...(top?.image_url ? [top.image_url] : [])],
     supplier_url: top?.supplier_url ?? "",
     supplier_name: top?.supplier_name ?? "",
-    cost: price,
+    cost: top?.price ?? 10, // raw supplier quote (see currency)
+    cost_usd: costUsd, // USD-normalized cost (null = unconvertible)
     price: suggestedRetail,
     currency: top?.currency ?? "USD",
     moq: top?.moq ?? 1,

@@ -292,9 +292,10 @@ check("retailers denied incl. subdomains", !domainAllowed("https://smile.amazon.
 check("creator storefronts denied", !domainAllowed("https://mystore.myshopify.com/p/1") && !domainAllowed("https://stan.store/x") && !domainAllowed("https://beacons.ai/x") && !domainAllowed("https://linktr.ee/x"));
 check("garbage URLs fail closed", !domainAllowed("not a url") && !domainAllowed("https://") && !domainAllowed(""));
 
-const sup3 = (url, price, rating, sold) => ({
-  supplier_name: "S", supplier_domain: "d", supplier_url: url, price, currency: "USD",
+const sup3 = (url, price, rating, sold, currency = "USD", priceUsd = null) => ({
+  supplier_name: "S", supplier_domain: "d", supplier_url: url, price, currency,
   moq: 1, shipping_time: "7-15 days", rating, sold_count: sold, rank_score: 0,
+  price_usd: priceUsd !== null ? priceUsd : (currency === "USD" ? price : null),
 });
 check("rank = rating*sold/price", rankScore(sup3("https://x", 10, 4, 500)) === 200);
 check("unpriced supplier ranks last (not first)", rankScore(sup3("https://x", 0, 5, 9999)) === 0);
@@ -315,6 +316,36 @@ check("top-3 by rating*sold/price",
   ranked.map((r) => r.supplier_url.split("/").pop()).join(","));
 check("URL deduped", ranked.filter((r) => r.supplier_url.endsWith("/b")).length === 1);
 check("rank_score normalized for display", ranked[0].rank_score === 1);
+
+// ── FX: prices normalized to USD before ranking (free keyless rates) ────────
+const { usdPrice, getUsdRates, setFxRatesForTests, resetFxRates } = await import("../src/lib/fx.ts");
+const close = (a, b) => Math.abs(a - b) < 1e-9;
+check("USD passes through with no rates", usdPrice(12.4, "USD", null) === 12.4);
+check("non-USD without rates → unknown (never guessed)", usdPrice(720, "CNY", null) === null);
+check("non-USD converts via rate table", close(usdPrice(720, "CNY", { CNY: 7.2 }), 100));
+check("unknown currency with rates → unknown", usdPrice(50, "XYZ", { CNY: 7.2 }) === null);
+check("unpriced → unknown", usdPrice(0, "USD", null) === null && usdPrice(5, "CNY", null) === null);
+
+setFxRatesForTests({ CNY: 7.2 });
+check("rate cache serves injected snapshot without network",
+  await (async () => { const r = await getUsdRates(); return r && r.CNY === 7.2; })());
+const fxRanked = filterAndRank([
+  sup3("https://www.aliexpress.com/item/usd", 200, 5, 8000),            // $200 → 200
+  sup3("https://www.1688.com/offer/cny.html", 720, 4.8, 5000, "CNY"),   // ¥720 → $100 → 240
+], { CNY: 7.2 });
+check("FX flips rank order (¥720 beats $200 after conversion)",
+  fxRanked[0].supplier_url.includes("1688") && close(fxRanked[0].price_usd, 100) && close(fxRanked[1].price_usd, 200),
+  JSON.stringify(fxRanked.map((r) => [r.supplier_url, r.price_usd])));
+resetFxRates();
+const noFxRanked = filterAndRank([
+  sup3("https://www.aliexpress.com/item/usd", 200, 5, 8000),
+  sup3("https://www.1688.com/offer/cny.html", 720, 4.8, 5000, "CNY"),
+]);
+check("unconvertible non-USD ranks last (never raw-compared)",
+  noFxRanked[0].supplier_url.includes("aliexpress") && noFxRanked[0].rank_score === 1 && noFxRanked[1].rank_score === 0);
+check("rankScore keys on price_usd, not raw price",
+  rankScore(sup3("https://x", 720, 4.8, 5000, "CNY", 100)) === 240 &&
+  rankScore(sup3("https://x", 720, 4.8, 5000, "CNY", null)) === 0);
 
 // supplier data must survive re-score (upsert with empty suppliers from scoreProducts)
 await store.updateCandidate("cand_old", {

@@ -102,7 +102,15 @@ function SupplierRow({ s, rank }: { s: SupplierMatch; rank: number }) {
       </div>
       <div className="flex shrink-0 items-center gap-2">
         <div className="text-right">
-          <div className="text-sm font-bold text-emerald-300">${s.price.toFixed(2)}</div>
+          <div className="text-sm font-bold text-emerald-300">
+            ${(s.price_usd ?? s.price).toFixed(2)}
+            {(s.currency ?? "USD").toUpperCase() !== "USD" && (
+              <span className="ml-1 text-[10px] font-normal text-white/50">
+                {s.price.toFixed(2)} {s.currency}
+                {s.price_usd == null ? " · unconverted" : ""}
+              </span>
+            )}
+          </div>
           <div className="text-[10px] text-slate-500">unit cost</div>
         </div>
         <a className="btn-ghost !py-1 !px-2 !text-xs" href={s.supplier_url} target="_blank" rel="noreferrer">
