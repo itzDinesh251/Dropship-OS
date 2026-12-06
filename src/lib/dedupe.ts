@@ -1,0 +1,147 @@
+// Stage 2 — Deduplication & scoring.
+// Dedup: perceptual thumbnail hash (aHash, Hamming distance) + fuzzy product
+// name matching (token Jaccard × Levenshtein), since the same product shows up
+// under different names on different platforms. Union-find clusters items.
+
+import type { EngagementMetrics, MergedProduct, RawTrendItem } from "./types";
+import { perceptualHash, hamming } from "./imagehash";
+
+const FILLER = new Set([
+  "free", "shipping", "hot", "sale", "new", "best", "top", "quality", "dropshipping",
+  "wholesale", "drop", "ship", "official", "store", "shop", "promo", "discount",
+  "2023", "2024", "2025", "2026", "for", "with", "and", "the", "a", "an", "of",
+]);
+
+export function normalizeName(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, " ")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 1 && !FILLER.has(w))
+    .join(" ")
+    .trim();
+}
+
+function tokens(name: string): Set<string> {
+  return new Set(normalizeName(name).split(" ").filter(Boolean));
+}
+
+function jaccard(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let inter = 0;
+  for (const t of a) if (b.has(t)) inter++;
+  return inter / (a.size + b.size - inter);
+}
+
+function levenshteinRatio(a: string, b: string): number {
+  if (!a || !b) return 0;
+  const m = a.length;
+  const n = b.length;
+  if (m > 120 || n > 120) return 0;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const tmp = dp[j];
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = tmp;
+    }
+  }
+  return 1 - dp[n] / Math.max(m, n);
+}
+
+export function nameSimilarity(a: string, b: string): number {
+  const na = normalizeName(a);
+  const nb = normalizeName(b);
+  return 0.55 * jaccard(tokens(a), tokens(b)) + 0.45 * levenshteinRatio(na, nb);
+}
+
+interface HashedItem {
+  item: RawTrendItem;
+  hash: string | null;
+}
+
+function linked(a: HashedItem, b: HashedItem): boolean {
+  const sim = nameSimilarity(a.item.product_name, b.item.product_name);
+  if (sim >= 0.72) return true; // fuzzy name match
+  if (a.hash && b.hash && hamming(a.hash, b.hash) <= 8 && sim >= 0.3) return true; // same photo
+  return false;
+}
+
+function slug(name: string): string {
+  return normalizeName(name).replace(/\s+/g, "-").slice(0, 48) || "product";
+}
+
+function sumMetrics(items: RawTrendItem[]): EngagementMetrics {
+  const total: EngagementMetrics = { views: 0, likes: 0, comments: 0, shares: 0, sold_count: 0 };
+  for (const i of items) {
+    total.views = (total.views ?? 0) + (i.engagement_metrics.views ?? 0);
+    total.likes = (total.likes ?? 0) + (i.engagement_metrics.likes ?? 0);
+    total.comments = (total.comments ?? 0) + (i.engagement_metrics.comments ?? 0);
+    total.shares = (total.shares ?? 0) + (i.engagement_metrics.shares ?? 0);
+    total.sold_count = (total.sold_count ?? 0) + (i.engagement_metrics.sold_count ?? 0);
+  }
+  return total;
+}
+
+/** Merge near-identical products across platforms into clusters. */
+export async function mergeRawItems(items: RawTrendItem[]): Promise<MergedProduct[]> {
+  const hashed: HashedItem[] = [];
+  const hashMemo = new Map<string, string | null>();
+  for (const item of items) {
+    if (!hashMemo.has(item.thumbnail_image_url)) {
+      hashMemo.set(item.thumbnail_image_url, await perceptualHash(item.thumbnail_image_url));
+    }
+    hashed.push({ item, hash: hashMemo.get(item.thumbnail_image_url)! });
+  }
+
+  // Union-find
+  const parent = hashed.map((_, i) => i);
+  const find = (x: number): number => (parent[x] === x ? x : (parent[x] = find(parent[x])));
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+  for (let i = 0; i < hashed.length; i++) {
+    for (let j = i + 1; j < hashed.length; j++) {
+      if (find(i) !== find(j) && linked(hashed[i], hashed[j])) union(i, j);
+    }
+  }
+
+  const groups = new Map<number, RawTrendItem[]>();
+  for (let i = 0; i < hashed.length; i++) {
+    const root = find(i);
+    const arr = groups.get(root) ?? [];
+    arr.push(hashed[i].item);
+    groups.set(root, arr);
+  }
+
+  const merged: MergedProduct[] = [];
+  for (const group of groups.values()) {
+    // Representative name = longest product name in the cluster.
+    const rep = [...group].sort((a, b) => b.product_name.length - a.product_name.length)[0];
+    const platforms = [...new Set(group.map((i) => i.source_platform))];
+    const content_links = group
+      .map((i) => ({ platform: i.source_platform, url: i.content_url }))
+      .filter((l, idx, arr) => arr.findIndex((x) => x.url === l.url) === idx);
+    const dates = group.map((i) => new Date(i.date_first_seen).getTime());
+    const scrapes = group.map((i) => new Date(i.date_scraped).getTime());
+    merged.push({
+      canonical_key: slug(rep.product_name),
+      canonical_name: rep.product_name,
+      thumbnail_image_url: rep.thumbnail_image_url,
+      items: group,
+      platforms,
+      content_links,
+      engagement_metrics: sumMetrics(group),
+      seller_info: group.find((i) => i.seller_info)?.seller_info,
+      keyword: group.find((i) => i.keyword)?.keyword ?? rep.product_name.toLowerCase(),
+      first_seen: new Date(Math.min(...dates)).toISOString(),
+      last_seen: new Date(Math.max(...scrapes)).toISOString(),
+    });
+  }
+  return merged;
+}

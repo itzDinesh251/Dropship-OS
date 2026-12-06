@@ -1,1 +1,219 @@
-# Dropship-OS
+# 🎯 TrendScout — Automated Product-Research Pipeline for Dropshipping
+
+**Zero manual searching.** TrendScout scans social platforms on a schedule, dedupes &
+scores trending products, auto-sources wholesale suppliers via reverse image search,
+and hands you one review dashboard where your only job is **Approve ✅ / Reject ❌**.
+Approving auto-imports the product as a **Shopify draft** via AutoDS/DSers — ready to publish.
+
+```
+┌─────────────┐   ┌──────────────┐   ┌──────────────┐   ┌──────────────┐   ┌────────────┐
+│  STAGE 1    │ → │   STAGE 2    │ → │   STAGE 3    │ → │   STAGE 4    │ → │  STAGE 5   │
+│  Discovery  │   │ Dedup+Score  │   │ Auto-Source  │   │ Review+Import│   │ Sched+Alert│
+│ TikTok Shop │   │ pHash+fuzzy  │   │ AliExpress   │   │ Dashboard    │   │ Cron 24h   │
+│ IG/FB Ads   │   │ 0.4/0.3/0.3  │   │ CJ/Spocket   │   │ Approve →    │   │ Slack/TG/  │
+│ Pinterest   │   │ → Scored_    │   │ Zendrop/1688 │   │ Shopify      │   │ Email top 5│
+│ Trends/Amzn │   │   Candidates │   │ top-3 / row  │   │   draft      │   │            │
+│ Reddit      │   │              │   │              │   │              │   │            │
+└─────────────┘   └──────────────┘   └──────────────┘   └──────────────┘   └────────────┘
+```
+
+## Quick start
+
+```bash
+npm install
+npm run dev          # → http://localhost:3000
+```
+
+That's it — with no API keys the app runs in **DEMO mode** with a realistic seeded
+feed (realistic products, engagement, thumbnails, and wholesale supplier matches)
+so every stage is exercisable end to end. Click **▶ Run pipeline** to watch
+Stages 1–3 execute, then Approve a candidate to see the import payload.
+
+To go **LIVE**, copy `.env.example` → `.env` and fill in the keys you have (see below).
+Integrations switch to live independently — the Integrations panel on the dashboard
+shows which mode each one is in.
+
+## The pipeline
+
+### Stage 1 — Discovery (social trend scraping)
+
+| Source | Frequency | Tool |
+|---|---|---|
+| TikTok Shop / Creative Center | **daily** | Apify `clockwork~tiktok-shop-scraper` |
+| Instagram + Facebook Ads | weekly | Minea API, or Apify `apify~facebook-ads-scraper` |
+| Pinterest Trends | weekly | Pinterest Trends API, or Apify scraper |
+| Amazon Movers & Shakers + Google Trends | weekly | Apify `epctex~google-trends-scraper` |
+| Reddit niche subreddits | weekly | Apify `trudax~reddit-scraper` (PRAW-compatible mapping) |
+
+Every item is normalized into one schema and appended to **`Raw_Trend_Feed`**:
+
+```jsonc
+{
+  "product_name": "LED Sunset Projection Lamp",
+  "source_platform": "TikTok",            // TikTok / IG / FB Ads / Pinterest / Reddit / Amazon
+  "content_url": "https://www.tiktok.com/@…/video/…",  // DIRECT proof-of-demand link
+  "engagement_metrics": { "views": 4820000, "likes": 612000, "comments": 18400, "sold_count": 21500 },
+  "thumbnail_image_url": "…",             // used for reverse image search in Stage 3
+  "date_scraped": "…"
+}
+```
+
+### Stage 2 — Deduplication & scoring
+
+- **Perceptual hash**: thumbnails are decoded (pure-JS jpeg/png) and hashed with
+  **aHash** (8×8 average hash); Hamming distance ≤ 8 flags the same product photo
+  across platforms (`src/lib/imagehash.ts`).
+- **Fuzzy name matching**: token Jaccard + Levenshtein ratio (≥ 0.72) catches the
+  same product under different names ("Heatless Curling Rod Headband" vs
+  "Heatless Curling Set"). Union-find clusters both signals (`src/lib/dedupe.ts`).
+- **Weighted score** (`src/lib/scoring.ts`):
+
+  ```
+  score = engagement_growth_rate × 0.4
+        + cross_platform_mentions  × 0.3
+        + google_trends_momentum   × 0.3
+  ```
+
+  Growth is cohort-normalized (log scale vs. the fastest-growing product),
+  cross-platform saturates at 3 platforms, momentum comes from the Google Trends /
+  Amazon signals captured in Stage 1. Only items above `SCORE_THRESHOLD` (default
+  0.35) survive, capped at `TOP_N_PER_WEEK` (default 20) → **`Scored_Candidates`**.
+
+### Stage 3 — Auto-sourcing (supplier matching)
+
+Each candidate's thumbnail goes through **reverse image search** against
+wholesale/dropship marketplaces only:
+
+- **Allowlist**: `aliexpress.com`, `cjdropshipping.com`, `spocket.co`, `zendrop.com`, `1688.com`, `alibaba.com`
+- **Denylist**: retailers (`amazon.com`, `walmart.com`, `target.com`, `ebay.com`, `etsy.com`, …)
+  and influencer/creator storefronts (`myshopify.com`, `stan.store`, `beacons.ai`, `gumroad.com`, …)
+
+Each match captures `supplier_name, supplier_url, price, MOQ, shipping_time, rating,
+sold_count`. Multiple matches are ranked by the spec formula **`rating × sold_count / price`**
+and the **top 3** are attached to the row as `supplier_1_link`, `supplier_1_price`, … (`src/lib/sourcing.ts`).
+
+### Stage 4 — Review dashboard (human-in-the-loop)
+
+Per candidate: ✅ name + thumbnail · ▶️ clickable proof-of-demand links (video/reel/ad/post) ·
+📈 score breakdown + platforms · 🛒 supplier rows with price/MOQ/shipping/rating and
+**Buy ↗** links · ⬜ **Approve** / ❌ **Reject**.
+
+**Approve** triggers the import webhook (`src/lib/importer.ts`) which creates a
+**draft product** (title, images, generated description, supplier link, keystone
+pricing suggestion) via the first configured provider:
+
+1. **Shopify Admin API** (`SHOPIFY_STORE` + `SHOPIFY_ADMIN_TOKEN`) → real draft product
+2. **AutoDS webhook** (`AUTODS_WEBHOOK_URL`)
+3. **DSers webhook** (`DSERS_WEBHOOK_URL`)
+4. none → simulated import with a full payload preview (demo)
+
+External automations can also drive reviews: `POST /api/webhooks/approve`
+with `{ "candidate_id": "cand_…", "action": "approve" }` (optional `X-Webhook-Secret`).
+
+### Stage 5 — Scheduling & alerts
+
+- `vercel.json` crons: **daily 06:00 UTC** (`/api/cron/daily` → TikTok set + full
+  rescore/resourcing + digest) and **weekly Mon 07:00 UTC** (`/api/cron/weekly` →
+  the weekly sources). Protect with `CRON_SECRET`.
+- **Daily digest** with the **top 5 new candidates** + dashboard deep links →
+  Slack webhook / Telegram bot / email webhook (or recorded in-app when none is
+  configured). Sent by the daily cron, or on demand via **Send digest** /
+  `POST /api/digest/send`.
+
+## API surface
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/state` | Full dashboard state (stats, candidates, runs, digests, integrations) |
+| `POST` | `/api/scan` | Run Stages 1–3 now (`{ "sources": ["tiktok"] }` optional) |
+| `PATCH` | `/api/candidates/:id` | `{ "action": "approve" \| "reject" \| "reset" }` |
+| `POST` | `/api/webhooks/approve` | Inbound approve webhook for n8n/Airtable/Make |
+| `GET` | `/api/cron/daily` | Daily cron: pipeline + digest (Bearer `CRON_SECRET`) |
+| `GET` | `/api/cron/weekly` | Weekly full sweep (Bearer `CRON_SECRET`) |
+| `POST` | `/api/digest/send` | Build + send digest now |
+| `GET` | `/api/health` | Liveness + current mode |
+
+## Environment
+
+See [`.env.example`](.env.example) for the full annotated list. Highlights:
+
+| Variable | Enables |
+|---|---|
+| `APIFY_TOKEN` | All Stage 1 scrapers + AliExpress reverse image search (switches to LIVE) |
+| `MINEA_API_KEY` | Minea ad-spy for IG/FB ads |
+| `PINTEREST_ACCESS_TOKEN` | Pinterest Trends API |
+| `SCORE_THRESHOLD` / `TOP_N_PER_WEEK` | Scoring gate (default 0.35 / 20) |
+| `CJDROPSHIPPING_API_KEY`, `SPOCKET_API_KEY`, `ZENDROP_API_KEY` | Extra supplier APIs |
+| `SHOPIFY_STORE` + `SHOPIFY_ADMIN_TOKEN` | Approve → real Shopify draft |
+| `AUTODS_WEBHOOK_URL` / `DSERS_WEBHOOK_URL` | Approve → AutoDS/DSers import |
+| `CRON_SECRET` | Protects `/api/cron/*` |
+| `SLACK_WEBHOOK_URL` / `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` / `EMAIL_WEBHOOK_URL` | Digest channels |
+| `AIRTABLE_API_KEY` + `AIRTABLE_BASE_ID` | Mirror runs into Airtable (below) |
+
+## Airtable / Google Sheets output (spec tables)
+
+When `AIRTABLE_*` is set, every pipeline run is mirrored into two tables:
+
+- **`Raw_Trend_Feed`** — `product_name, source_platform, content_url, views, likes,
+  comments, shares, sold_count, thumbnail_image_url, seller_info, date_scraped`
+- **`Scored_Candidates`** — `product_name, platforms, content_url, score, engagement_growth_rate,
+  cross_platform_mentions, google_trends_momentum, thumbnail_image_url, status, date_scored,
+  supplier_1_link, supplier_1_price, supplier_1_name, supplier_1_moq, … supplier_3_*`
+
+A Google Sheets alternative is a two-node swap in the n8n workflow (Sheets append node).
+
+## n8n workflow (optional orchestration)
+
+[`n8n/trendscout-workflow.json`](n8n/trendscout-workflow.json) is a single importable
+workflow with labeled sticky notes per stage:
+
+1. **Schedule Trigger** (daily 06:00) → parallel **Apify HTTP calls** per source
+2. **Merge → Code node** (dedupe + weighted score) → **Airtable `Scored_Candidates`**
+3. **Reverse image search HTTP** → Code node (allowlist/denylist + `rating×sold/price`
+   ranking) → Airtable `supplier_N_*` columns
+4. **Webhook `trendscout-approve`** → AutoDS/DSers import HTTP node
+5. **Digest code node** → Slack node (top 5 + dashboard link)
+
+Import via *Workflows → Import from File*. Set `APIFY_TOKEN`, `AUTODS_WEBHOOK_URL`,
+`DASHBOARD_URL` in the n8n environment. (The web app runs the same pipeline natively —
+use n8n if you prefer external orchestration with Airtable as the review surface.)
+
+## Storage
+
+- **Local JSON store** (`data/trendscout.json`, auto-created; `/tmp/trendscout-data`
+  on Vercel) mirrors the two table names above. Atomic writes, run history, digests.
+- **Airtable mirror** for production-linked records + Airtable automation buttons.
+- **Demo mode is stateful**: repeated runs grow engagement, new "emerging" products
+  surface over subsequent runs, and review decisions persist.
+
+## Project layout
+
+```
+app/                      # Next.js App Router (UI + API)
+  dashboard.tsx           # Stage 4 review dashboard
+  api/…                   # scan, state, candidates, webhooks, cron, digest
+src/lib/
+  types.ts                # unified schema
+  pipeline.ts             # Stage 1→3 orchestrator + run log
+  dedupe.ts               # Stage 2 clustering (pHash + fuzzy name)
+  imagehash.ts            # aHash perceptual hashing (pure JS)
+  scoring.ts              # Stage 2 weighted scoring
+  sourcing.ts             # Stage 3 reverse image search + domain rules
+  importer.ts             # Stage 4 approve → Shopify/AutoDS/DSers
+  digest.ts               # Stage 5 digest builder + channels
+  store.ts / airtable.ts  # Raw_Trend_Feed / Scored_Candidates storage
+  sources/                # Stage 1 adapters (tiktok, meta-ads, pinterest, trends, reddit)
+  demo/seed.ts            # demo feed generator
+n8n/trendscout-workflow.json
+vercel.json               # daily + weekly crons
+```
+
+## Deploy (Vercel)
+
+```bash
+vercel --prod
+```
+
+Crons in `vercel.json` activate automatically; set `CRON_SECRET`, `DASHBOARD_URL`,
+and your integration keys in the project env. The JSON store lands in `/tmp` on
+Vercel — configure the Airtable mirror for durable production storage.

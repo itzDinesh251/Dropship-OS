@@ -1,0 +1,152 @@
+// Pipeline orchestrator — runs Stages 1→3 end to end and records a run log.
+//   Stage 1  Discovery      → append to Raw_Trend_Feed (+ Airtable mirror)
+//   Stage 2  Dedup + Score  → upsert Scored_Candidates
+//   Stage 3  Auto-sourcing  → reverse image search, top-3 suppliers per row
+
+import { randomUUID } from "crypto";
+import type { PipelineRun, RunLog, SourceKey, ScoredCandidate, TrendSignal } from "./types";
+import { pipelineMode } from "./env";
+import { SOURCES, discover, bumpDemoRunIndex } from "./sources";
+import { mergeRawItems } from "./dedupe";
+import { scoreProducts } from "./scoring";
+import { findSuppliers } from "./sourcing";
+import {
+  getDb,
+  appendRawItems,
+  upsertCandidates,
+  addRun,
+  newId,
+  getTrendSignals,
+  setTrendSignals,
+} from "./store";
+import { mirrorRawItems, mirrorCandidates } from "./airtable";
+
+export interface RunOptions {
+  /** Restrict discovery to these sources (default: scheduled set). */
+  sources?: SourceKey[];
+  trigger?: string;
+  /** Build + send the daily digest after the run (Stage 5). */
+  digest?: boolean;
+}
+
+function timed(logs: RunLog[], stage: string, detail: string, fn: () => Promise<number | void>) {
+  return (async () => {
+    const t0 = Date.now();
+    try {
+      const count = await fn();
+      logs.push({ stage, detail, count: typeof count === "number" ? count : undefined, ms: Date.now() - t0, ok: true });
+    } catch (err) {
+      logs.push({
+        stage,
+        detail,
+        ms: Date.now() - t0,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  })();
+}
+
+export async function runPipeline(opts: RunOptions = {}): Promise<PipelineRun> {
+  const started = new Date();
+  const runId = newId("run");
+  const mode = pipelineMode();
+  const logs: RunLog[] = [];
+  const runIdx = bumpDemoRunIndex();
+
+  const requested = opts.sources ?? SOURCES.map((s) => s.key);
+  const sources = SOURCES.filter((s) => requested.includes(s.key));
+
+  const run: PipelineRun = {
+    id: runId,
+    trigger: opts.trigger ?? "manual",
+    started_at: started.toISOString(),
+    mode,
+    sources: sources.map((s) => s.key),
+    logs,
+    stats: { raw_added: 0, candidates_total: 0, suppliers_found: 0 },
+  };
+
+  // ── Stage 1 · Discovery ──────────────────────────────────────────────────
+  let rawAdded = 0;
+  const collectedSignals: TrendSignal[] = [];
+  for (const src of sources) {
+    await timed(logs, "Stage 1 · Discovery", `${src.label} (${src.tool})`, async () => {
+      const res = await discover(src.key, runId);
+      const added = await appendRawItems(res.items);
+      rawAdded += added;
+      collectedSignals.push(...res.signals);
+      await mirrorRawItems(res.items);
+      if (res.error) {
+        logs.push({
+          stage: "Stage 1 · Discovery",
+          detail: `${src.label} fell back to demo feed`,
+          ms: 0,
+          ok: false,
+          error: res.error,
+        });
+      }
+      return res.items.length;
+    });
+  }
+  run.stats.raw_added = rawAdded;
+
+  // Persist momentum signals (Google Trends / Amazon / Pinterest) for scoring.
+  if (collectedSignals.length > 0) {
+    const merged = new Map<string, TrendSignal>();
+    for (const s of (await getTrendSignals()).concat(collectedSignals)) {
+      merged.set(s.keyword.toLowerCase(), s);
+    }
+    await setTrendSignals([...merged.values()]);
+    logs.push({
+      stage: "Stage 1 · Discovery",
+      detail: "Trend momentum signals refreshed",
+      count: collectedSignals.length,
+      ms: 0,
+      ok: true,
+    });
+  }
+
+  // ── Stage 2 · Dedup & Scoring ────────────────────────────────────────────
+  await timed(logs, "Stage 2 · Dedup & Scoring", "Perceptual-hash + fuzzy-name clustering, weighted scoring", async () => {
+    const db = await getDb();
+    const merged = await mergeRawItems(db.raw_trend_feed);
+    const candidates = scoreProducts(merged, db.trend_signals);
+    await upsertCandidates(candidates);
+    run.stats.candidates_total = candidates.length;
+    return candidates.length;
+  });
+
+  // ── Stage 3 · Auto-sourcing ──────────────────────────────────────────────
+  await timed(logs, "Stage 3 · Auto-sourcing", "Reverse image search → top-3 wholesale suppliers", async () => {
+    const db = await getDb();
+    // Enrich: every pending candidate without suppliers, + refresh if stale (>7d)
+    const targets = db.scored_candidates.filter(
+      (c) =>
+        c.status === "pending" &&
+        (c.suppliers.length === 0 ||
+          Date.now() - new Date(c.date_scored).getTime() > 7 * 86_400_000),
+    );
+    let found = 0;
+    const updates: ScoredCandidate[] = [];
+    for (const c of targets) {
+      const suppliers = await findSuppliers(c.canonical_key, c.keyword ?? c.product_name, c.thumbnail_image_url, runIdx);
+      found += suppliers.length;
+      updates.push({ ...c, suppliers, date_scored: new Date().toISOString() });
+    }
+    if (updates.length) await upsertCandidates(updates);
+    run.stats.suppliers_found = found;
+    return updates.length;
+  });
+
+  // Airtable mirror of the scored table
+  await timed(logs, "Storage", "Mirror Scored_Candidates → Airtable", async () => {
+    const db = await getDb();
+    await mirrorCandidates(db.scored_candidates);
+    return db.scored_candidates.length;
+  });
+
+  run.finished_at = new Date().toISOString();
+  await addRun(run);
+  return run;
+}
