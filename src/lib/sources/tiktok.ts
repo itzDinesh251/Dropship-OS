@@ -4,7 +4,7 @@
 
 import type { DiscoverResult } from "./index";
 import { config } from "../env";
-import { runApifyActor, asNum, asStr } from "./apify";
+import { runApifyActor, asNum, asStr, stableId, safeIsoDate } from "./apify";
 import { generateDemoRawItems, demoRunIndex } from "../demo/seed";
 import type { RawTrendItem } from "../types";
 
@@ -22,12 +22,12 @@ export async function discoverTikTok(runId: string): Promise<DiscoverResult> {
     sortBy: "engagement",
   });
   const now = new Date().toISOString();
-  const items: RawTrendItem[] = rows.map((r, i) => {
+  const items: RawTrendItem[] = rows.map((r) => {
     const views = asNum(r.views ?? r.playCount ?? r.videoViewCount);
     const likes = asNum(r.likes ?? r.diggCount);
     const sold = asNum(r.soldCount ?? r.sales ?? r.sold);
     return {
-      id: `tiktok:${asStr(r.id ?? r.videoId ?? r.awemeId, `row-${i}`)}`,
+      id: stableId("tiktok", r),
       run_id: runId,
       product_name: asStr(r.productName ?? r.title ?? r.desc, "TikTok trending product"),
       source_platform: "TikTok",
@@ -46,8 +46,10 @@ export async function discoverTikTok(runId: string): Promise<DiscoverResult> {
       ),
       keyword: asStr(r.keyword ?? r.productName ?? r.title),
       date_scraped: now,
-      date_first_seen: asStr(r.createTime ? new Date(asNum(r.createTime) * 1000).toISOString() : now, now),
-      baseline_engagement_score: views * 0.01 + likes * 0.1 + sold,
+      date_first_seen: safeIsoDate(r.createTime ?? r.create_time, now),
+      // Baseline 0 ⇒ growth = observed engagement velocity until history accrues
+      // across runs (appendRawItems preserves the original baseline on refresh).
+      baseline_engagement_score: 0,
     };
   });
   return { items, signals: [], mode: "live" };

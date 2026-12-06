@@ -123,6 +123,12 @@ export async function mergeRawItems(items: RawTrendItem[]): Promise<MergedProduc
   for (const group of groups.values()) {
     // Representative name = longest product name in the cluster.
     const rep = [...group].sort((a, b) => b.product_name.length - a.product_name.length)[0];
+    // Prefer the cleanest (shortest) search keyword in the cluster — post
+    // titles (Reddit) are noisy and rarely match trend-signal keywords.
+    const keyword = group
+      .map((i) => i.keyword?.trim())
+      .filter((k): k is string => Boolean(k))
+      .sort((a, b) => a.length - b.length)[0];
     const platforms = [...new Set(group.map((i) => i.source_platform))];
     const content_links = group
       .map((i) => ({ platform: i.source_platform, url: i.content_url }))
@@ -138,7 +144,7 @@ export async function mergeRawItems(items: RawTrendItem[]): Promise<MergedProduc
       content_links,
       engagement_metrics: sumMetrics(group),
       seller_info: group.find((i) => i.seller_info)?.seller_info,
-      keyword: group.find((i) => i.keyword)?.keyword ?? rep.product_name.toLowerCase(),
+      keyword: keyword ?? rep.product_name.toLowerCase(),
       first_seen: new Date(Math.min(...dates)).toISOString(),
       last_seen: new Date(Math.max(...scrapes)).toISOString(),
     });

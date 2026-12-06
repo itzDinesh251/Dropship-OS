@@ -53,12 +53,17 @@ export async function discover(sourceKey: SourceKey, runId: string): Promise<Dis
   try {
     return await impls[sourceKey](runId);
   } catch (err) {
-    // Hard failure on a live source → record the error, keep the pipeline alive.
+    const error = err instanceof Error ? err.message : String(err);
+    if (mode === "live") {
+      // NEVER mix synthetic rows into a live feed — just record the failure and
+      // keep the pipeline alive with the other sources.
+      return { items: [], signals: [], mode: "live", error };
+    }
     return {
       items: generateDemoRawItems(demoRunIndex()).filter((i) => i.source_key === sourceKey),
       signals: sourceKey === "trends" ? demoTrendSignals() : [],
       mode: "demo",
-      error: err instanceof Error ? err.message : String(err),
+      error,
     };
   }
 }

@@ -3,11 +3,11 @@
 
 import type { DiscoverResult } from "./index";
 import { config } from "../env";
-import { runApifyActor, asNum, asStr } from "./apify";
+import { runApifyActor, asNum, asStr, stableId, safeIsoDate } from "./apify";
 import { generateDemoRawItems, demoRunIndex } from "../demo/seed";
 import type { RawTrendItem } from "../types";
 
-const SUBREDDITS = "CoolGadgetsPhone,BuyItForLife,HaircareScience,dogs,CoolGadgetsPhone,shutupandtakemymoney";
+const SUBREDDITS = "CoolGadgetsPhone,BuyItForLife,HaircareScience,dogs,shutupandtakemymoney";
 
 export async function discoverReddit(runId: string): Promise<DiscoverResult> {
   if (!config.apify.token) {
@@ -26,8 +26,8 @@ export async function discoverReddit(runId: string): Promise<DiscoverResult> {
     searchComments: true,
   });
   const now = new Date().toISOString();
-  const items: RawTrendItem[] = rows.map((r, i) => ({
-    id: `reddit:${asStr(r.id ?? r.postId, `row-${i}`)}`,
+  const items: RawTrendItem[] = rows.map((r) => ({
+    id: stableId("reddit", r),
     run_id: runId,
     product_name: asStr(r.productName ?? r.title, "Reddit product mention"),
     source_platform: "Reddit",
@@ -43,8 +43,8 @@ export async function discoverReddit(runId: string): Promise<DiscoverResult> {
     seller_info: asStr(r.authorName ?? r.author, "u/"),
     keyword: asStr(r.title),
     date_scraped: now,
-    date_first_seen: asStr(r.createdUtc ? new Date(asNum(r.createdUtc) * 1000).toISOString() : now, now),
-    baseline_engagement_score: asNum(r.upvotes ?? r.ups ?? 0) * 0.2,
+    date_first_seen: safeIsoDate(r.createdUtc ?? r.created_utc ?? r.createdAt, now),
+    baseline_engagement_score: 0,
   }));
   return { items, signals: [], mode: "live" };
 }

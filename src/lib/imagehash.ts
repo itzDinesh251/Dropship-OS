@@ -72,7 +72,7 @@ export function hamming(a: string, b: string): number {
 async function loadBuffer(urlOrPath: string): Promise<Buffer | null> {
   try {
     if (urlOrPath.startsWith("http://") || urlOrPath.startsWith("https://")) {
-      const res = await fetch(urlOrPath, { signal: AbortSignal.timeout(8_000) });
+      const res = await fetch(urlOrPath, { signal: AbortSignal.timeout(5_000) });
       if (!res.ok) return null;
       const buf = Buffer.from(await res.arrayBuffer());
       return buf.length > 4_000_000 ? null : buf;

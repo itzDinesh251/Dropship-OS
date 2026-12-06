@@ -61,13 +61,25 @@ export async function getDb(): Promise<Db> {
   return g.__trendscoutLoading;
 }
 
+// Serialized write queue: parallel pipeline stages may persist concurrently;
+// a shared tmp path would race (rename ENOENT) and drop writes.
+let writeChain: Promise<void> = Promise.resolve();
+
 async function persist(): Promise<void> {
-  const db = g.__trendscoutDb;
-  if (!db) return;
-  await fs.mkdir(DATA_DIR, { recursive: true });
-  const tmp = DB_PATH + ".tmp";
-  await fs.writeFile(tmp, JSON.stringify(db, null, 2), "utf8");
-  await fs.rename(tmp, DB_PATH);
+  if (!g.__trendscoutDb) return;
+  writeChain = writeChain
+    .then(async () => {
+      const db = g.__trendscoutDb;
+      if (!db) return;
+      await fs.mkdir(DATA_DIR, { recursive: true });
+      const tmp = `${DB_PATH}.${randomUUID().slice(0, 8)}.tmp`;
+      await fs.writeFile(tmp, JSON.stringify(db, null, 2), "utf8");
+      await fs.rename(tmp, DB_PATH);
+    })
+    .catch((err) => {
+      console.warn("[store] persist failed:", err);
+    });
+  return writeChain;
 }
 
 export function newId(prefix: string): string {

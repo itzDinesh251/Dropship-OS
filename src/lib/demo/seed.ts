@@ -329,10 +329,15 @@ export function generateDemoRawItems(runIdx: number): RawTrendItem[] {
         keyword: p.keyword,
         date_scraped: new Date(now).toISOString(),
         date_first_seen: firstSeen,
-        // Baseline ~55% of the initial (pre-jitter) engagement → visible growth.
+        // Baseline ~55% of the initial (pre-jitter) engagement score — same
+        // weights as scoring.engagementScore so growth curves stay coherent.
         baseline_engagement_score: Math.round(
-          (a.metrics.views ?? 0) * 0.01 + (a.metrics.likes ?? 0) * 0.1 + (a.metrics.sold_count ?? 0),
-        ) * 0.55,
+          ((a.metrics.views ?? 0) +
+            (a.metrics.likes ?? 0) * 2 +
+            (a.metrics.comments ?? 0) * 4 +
+            (a.metrics.shares ?? 0) * 3 +
+            (a.metrics.sold_count ?? 0) * 25) * 0.55,
+        ),
       });
     }
   }

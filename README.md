@@ -41,9 +41,13 @@ shows which mode each one is in.
 |---|---|---|
 | TikTok Shop / Creative Center | **daily** | Apify `clockwork~tiktok-shop-scraper` |
 | Instagram + Facebook Ads | weekly | Minea API, or Apify `apify~facebook-ads-scraper` |
-| Pinterest Trends | weekly | Pinterest Trends API, or Apify scraper |
-| Amazon Movers & Shakers + Google Trends | weekly | Apify `epctex~google-trends-scraper` |
+| Pinterest Trends | weekly | Pinterest Trends API v5 (`/trends/keywords/{region}/top/{trend_type}`), or Apify scraper |
+| Amazon Movers & Shakers + Google Trends | weekly | Apify `epctex~google-trends-scraper` (interest) + `junglee~amazon-crawler` (demand cross-check) |
 | Reddit niche subreddits | weekly | Apify `trudax~reddit-scraper` (PRAW-compatible mapping) |
+
+Sources run **in parallel** with per-source failure isolation: a live source that
+errors is logged and skipped — synthetic demo rows are **never** mixed into a
+live feed.
 
 Every item is normalized into one schema and appended to **`Raw_Trend_Feed`**:
 

@@ -28,10 +28,15 @@ function clamp01(x: number): number {
 }
 
 function trendMomentumFor(product: MergedProduct, signals: TrendSignal[]): number {
-  const kw = (product.keyword ?? "").toLowerCase();
+  const kw = (product.keyword ?? "").toLowerCase().trim();
+  const name = product.canonical_name.toLowerCase();
   const hit =
+    // exact keyword
     signals.find((s) => s.keyword.toLowerCase() === kw) ??
-    signals.find((s) => kw.includes(s.keyword.toLowerCase()) || s.keyword.toLowerCase().includes(kw));
+    // fuzzy keyword containment (handles Reddit titles vs clean search terms)
+    signals.find((s) => kw.includes(s.keyword.toLowerCase()) || s.keyword.toLowerCase().includes(kw)) ??
+    // signal keyword appearing in the product name
+    signals.find((s) => name.includes(s.keyword.toLowerCase()));
   return hit ? clamp01(hit.momentum / 100) : 0;
 }
 
@@ -44,11 +49,12 @@ export function scoreProducts(
   const topN = opts?.topN ?? config.topNPerWeek;
 
   // Cohort-normalized growth (log scale against the fastest-growing product).
+  // NOTE: `current` is the SUM of engagement across merged rows, so the
+  // baseline must be the SUM of per-row baselines too (not an average) —
+  // otherwise multi-item clusters get inflated growth.
   const rawGrowth = products.map((p) => {
     const current = engagementScore(p.engagement_metrics);
-    const baseline =
-      p.items.reduce((acc, i) => acc + (i.baseline_engagement_score ?? current * 0.6), 0) /
-      Math.max(1, p.items.length);
+    const baseline = p.items.reduce((acc, i) => acc + (i.baseline_engagement_score ?? 0), 0);
     const days = Math.max(1, (Date.now() - new Date(p.first_seen).getTime()) / 86_400_000);
     return Math.max(0, current - baseline) / days;
   });

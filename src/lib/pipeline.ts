@@ -67,28 +67,31 @@ export async function runPipeline(opts: RunOptions = {}): Promise<PipelineRun> {
     stats: { raw_added: 0, candidates_total: 0, suppliers_found: 0 },
   };
 
-  // ── Stage 1 · Discovery ──────────────────────────────────────────────────
+  // ── Stage 1 · Discovery (sources run in parallel — one slow scraper
+  //    must not eat the whole function budget) ──────────────────────────────
   let rawAdded = 0;
   const collectedSignals: TrendSignal[] = [];
-  for (const src of sources) {
-    await timed(logs, "Stage 1 · Discovery", `${src.label} (${src.tool})`, async () => {
-      const res = await discover(src.key, runId);
-      const added = await appendRawItems(res.items);
-      rawAdded += added;
-      collectedSignals.push(...res.signals);
-      await mirrorRawItems(res.items);
-      if (res.error) {
-        logs.push({
-          stage: "Stage 1 · Discovery",
-          detail: `${src.label} fell back to demo feed`,
-          ms: 0,
-          ok: false,
-          error: res.error,
-        });
-      }
-      return res.items.length;
-    });
-  }
+  await Promise.all(
+    sources.map((src) =>
+      timed(logs, "Stage 1 · Discovery", `${src.label} (${src.tool})`, async () => {
+        const res = await discover(src.key, runId);
+        const added = await appendRawItems(res.items);
+        rawAdded += added;
+        collectedSignals.push(...res.signals);
+        await mirrorRawItems(res.items);
+        if (res.error) {
+          logs.push({
+            stage: "Stage 1 · Discovery",
+            detail: `${src.label} failed — ${res.mode === "demo" ? "fell back to demo feed" : "skipped (live feed stays clean)"}`,
+            ms: 0,
+            ok: false,
+            error: res.error,
+          });
+        }
+        return res.items.length;
+      }),
+    ),
+  );
   run.stats.raw_added = rawAdded;
 
   // Persist momentum signals (Google Trends / Amazon / Pinterest) for scoring.

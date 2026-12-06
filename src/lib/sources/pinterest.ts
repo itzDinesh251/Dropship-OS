@@ -1,9 +1,16 @@
-// Pinterest Trends: trending search terms via the Pinterest Trends API
+// Pinterest Trends: trending search terms via the Pinterest Trends API v5
 // (or the Apify Pinterest scraper as fallback).
+//
+// Real v5 endpoint (verified against developers.pinterest.com docs):
+//   GET /v5/trends/keywords/{region}/top/{trend_type}
+//   e.g. /v5/trends/keywords/US/top/growing?limit=50
+//   trend_type ∈ growing | monthly | yearly | seasonal
+// Response: { trends: [{ keyword, pct_growth_wow, pct_growth_mom, pct_growth_yoy, time_series }] }
+// where time_series is weekly relative search volume normalized to 0–100.
 
 import type { DiscoverResult } from "./index";
 import { config } from "../env";
-import { runApifyActor, asNum, asStr } from "./apify";
+import { runApifyActor, asNum, asStr, stableId, safeIsoDate } from "./apify";
 import { generateDemoRawItems, demoRunIndex, demoTrendSignals } from "../demo/seed";
 import type { RawTrendItem, TrendSignal } from "../types";
 
@@ -20,17 +27,38 @@ export async function discoverPinterest(runId: string): Promise<DiscoverResult> 
   const signals: TrendSignal[] = [];
 
   if (config.pinterestAccessToken) {
-    const res = await fetch("https://api.pinterest.com/v5/trends/keywords/latest?region=US", {
-      headers: { Authorization: `Bearer ${config.pinterestAccessToken}` },
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { trends?: Record<string, unknown>[] };
-      for (const t of data.trends ?? []) {
-        const kw = asStr(t.keyword ?? t.name);
-        if (!kw) continue;
-        signals.push({ keyword: kw.toLowerCase(), momentum: asNum(t.growth_percentage ?? t.score, 50), source: "Pinterest Trends API", date: now });
+    try {
+      const res = await fetch(
+        "https://api.pinterest.com/v5/trends/keywords/US/top/growing?limit=50",
+        {
+          headers: { Authorization: `Bearer ${config.pinterestAccessToken}` },
+          signal: AbortSignal.timeout(20_000),
+        },
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { trends?: Record<string, unknown>[] };
+        for (const t of data.trends ?? []) {
+          const kw = asStr(t.keyword ?? t.name).toLowerCase().trim();
+          if (!kw) continue;
+          // Momentum: prefer week-over-week search growth; fall back to the
+          // last value of the 0–100 time series, then month-over-month.
+          const series = t.time_series as number[] | undefined;
+          const momentum = Math.min(
+            100,
+            Math.max(
+              0,
+              Math.round(
+                asNum(t.pct_growth_wow, asNum(series?.[series.length - 1], asNum(t.pct_growth_mom, 50))),
+              ),
+            ),
+          );
+          signals.push({ keyword: kw, momentum, source: "Pinterest Trends API", date: now });
+        }
+      } else {
+        console.warn("[pinterest] trends API:", res.status, await res.text());
       }
+    } catch (err) {
+      console.warn("[pinterest] trends API:", err);
     }
   }
 
@@ -40,10 +68,10 @@ export async function discoverPinterest(runId: string): Promise<DiscoverResult> 
       maxPins: 30,
       sort: "repins",
     });
-    rows.forEach((r, i) => {
+    rows.forEach((r) => {
       const saves = asNum(r.saves ?? r.repins ?? r.saveCount);
       items.push({
-        id: `pin:${asStr(r.id ?? r.pinId, `row-${i}`)}`,
+        id: stableId("pin", r),
         run_id: runId,
         product_name: asStr(r.title ?? r.description ?? "Pinterest trend"),
         source_platform: "Pinterest",
@@ -59,8 +87,8 @@ export async function discoverPinterest(runId: string): Promise<DiscoverResult> 
         seller_info: asStr(r.boardName ?? r.pinnerName),
         keyword: asStr(r.title ?? r.keyword),
         date_scraped: now,
-        date_first_seen: now,
-        baseline_engagement_score: saves * 0.3,
+        date_first_seen: safeIsoDate(r.createdAt ?? r.createTime, now),
+        baseline_engagement_score: 0,
       });
     });
   }

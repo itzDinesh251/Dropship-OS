@@ -11,6 +11,7 @@ export const config = {
       pinterest: process.env.APIFY_PINTEREST_ACTOR || "apify~pinterest-scraper",
       reddit: process.env.APIFY_REDDIT_ACTOR || "trudax~reddit-scraper",
       trends: process.env.APIFY_TRENDS_ACTOR || "epctex~google-trends-scraper",
+      amazon: process.env.APIFY_AMAZON_ACTOR || "junglee~amazon-crawler",
     },
     aliexpressReverseActor:
       process.env.APIFY_ALIEXPRESS_REVERSE_ACTOR || "compass~aliexpress-reverse-image-search",
