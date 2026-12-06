@@ -85,5 +85,5 @@ export async function discoverTrends(runId: string): Promise<DiscoverResult> {
     }
   }
 
-  return { items, signals: signals.length ? signals : demoTrendSignals(), mode: "live" };
+  return { items, signals, mode: "live" };
 }

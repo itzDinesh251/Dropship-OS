@@ -91,6 +91,12 @@ export async function mergeRawItems(items: RawTrendItem[]): Promise<MergedProduc
   const hashed: HashedItem[] = [];
   const hashMemo = new Map<string, string | null>();
   for (const item of items) {
+    // Prefer the hash computed at ingest (Stage 1); only hash on the fly for
+    // rows that predate the field.
+    if (item.image_hash) {
+      hashed.push({ item, hash: item.image_hash });
+      continue;
+    }
     if (!hashMemo.has(item.thumbnail_image_url)) {
       hashMemo.set(item.thumbnail_image_url, await perceptualHash(item.thumbnail_image_url));
     }

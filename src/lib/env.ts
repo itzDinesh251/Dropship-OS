@@ -42,6 +42,10 @@ export const config = {
     apiKey: process.env.AIRTABLE_API_KEY,
     baseId: process.env.AIRTABLE_BASE_ID,
   },
+  /** Google Sheets Apps Script web app URL (Raw_Trend_Feed / Scored_Candidates mirror). */
+  sheetsWebhook: process.env.GOOGLE_SHEETS_WEBHOOK_URL,
+  /** Raw feed retention in days — bounds storage and Stage 2 scan cost. */
+  rawRetentionDays: Number(process.env.RAW_RETENTION_DAYS ?? 45),
 };
 
 export function integrationStatus(): IntegrationStatus[] {
@@ -88,13 +92,15 @@ export function integrationStatus(): IntegrationStatus[] {
     },
     {
       key: "airtable",
-      label: "Airtable mirror",
+      label: "Data mirrors",
       stage: "Storage",
-      live: has(config.airtable.apiKey) && has(config.airtable.baseId),
+      live: (has(config.airtable.apiKey) && has(config.airtable.baseId)) || has(config.sheetsWebhook),
       detail:
         has(config.airtable.apiKey) && has(config.airtable.baseId)
-          ? "Raw_Trend_Feed + Scored_Candidates"
-          : "Local JSON store",
+          ? "Airtable · Raw_Trend_Feed + Scored_Candidates"
+          : has(config.sheetsWebhook)
+            ? "Google Sheets webhook mirror"
+            : "Local JSON store",
     },
     {
       key: "alerts",

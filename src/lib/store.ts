@@ -93,12 +93,13 @@ export async function appendRawItems(items: RawTrendItem[]): Promise<number> {
   for (const item of items) {
     const idx = db.raw_trend_feed.findIndex((r) => r.id === item.id);
     if (idx >= 0) {
-      // Keep first-seen/baseline, refresh metrics + scrape date.
+      // Keep first-seen/baseline/image_hash, refresh metrics + scrape date.
       db.raw_trend_feed[idx] = {
         ...db.raw_trend_feed[idx],
         ...item,
         date_first_seen: db.raw_trend_feed[idx].date_first_seen,
         baseline_engagement_score: db.raw_trend_feed[idx].baseline_engagement_score,
+        image_hash: item.image_hash ?? db.raw_trend_feed[idx].image_hash,
       };
     } else {
       db.raw_trend_feed.push(item);
@@ -138,6 +139,37 @@ export async function updateCandidate(
   db.scored_candidates[idx] = { ...db.scored_candidates[idx], ...patch };
   await persist();
   return db.scored_candidates[idx];
+}
+
+/**
+ * Reconcile Scored_Candidates with the latest scored set (spec: "keep only
+ * items scoring above threshold"). Pending rows that dropped out are removed;
+ * reviewed rows (approved/rejected) are kept as history.
+ */
+export async function reconcileCandidates(scored: ScoredCandidate[]): Promise<{ kept: number; dropped: number }> {
+  const db = await getDb();
+  const keptIds = new Set(scored.map((c) => c.id));
+  let dropped = 0;
+  db.scored_candidates = db.scored_candidates.filter((c) => {
+    if (keptIds.has(c.id) || c.status !== "pending") return true;
+    dropped++;
+    return false;
+  });
+  await upsertCandidates(scored);
+  return { kept: scored.length, dropped };
+}
+
+/** Drop raw feed rows older than maxAgeDays (bounds storage + Stage 2 scan cost). */
+export async function pruneRawFeed(maxAgeDays: number): Promise<number> {
+  const db = await getDb();
+  const cutoff = Date.now() - maxAgeDays * 86_400_000;
+  const before = db.raw_trend_feed.length;
+  db.raw_trend_feed = db.raw_trend_feed.filter(
+    (r) => new Date(r.date_scraped).getTime() >= cutoff,
+  );
+  const removed = before - db.raw_trend_feed.length;
+  if (removed > 0) await persist();
+  return removed;
 }
 
 export async function addRun(run: PipelineRun): Promise<void> {

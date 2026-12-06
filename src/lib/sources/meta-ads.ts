@@ -20,18 +20,25 @@ export async function discoverMetaAds(runId: string): Promise<DiscoverResult> {
   const items: RawTrendItem[] = [];
 
   if (config.mineaApiKey) {
-    // Minea ad-spy: top-engagement running ads, dropshipping filter.
-    const res = await fetch("https://api.minea.com/v1/ads/search", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${config.mineaApiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ platform: ["facebook", "instagram"], sort: "engagement", active: true, limit: 30 }),
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { data?: Record<string, unknown>[] };
-      for (const r of data.data ?? []) {
-        items.push(mineaRowToItem(r, runId, now));
+    // Minea ad-spy: top-engagement running ads. Isolated — a Minea failure
+    // must not prevent the Apify fallback below from running.
+    try {
+      const res = await fetch("https://api.minea.com/v1/ads/search", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${config.mineaApiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ platform: ["facebook", "instagram"], sort: "engagement", active: true, limit: 30 }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { data?: Record<string, unknown>[] };
+        for (const r of data.data ?? []) {
+          items.push(mineaRowToItem(r, runId, now));
+        }
+      } else {
+        console.warn("[meta-ads] minea:", res.status, await res.text());
       }
+    } catch (err) {
+      console.warn("[meta-ads] minea:", err);
     }
   }
 

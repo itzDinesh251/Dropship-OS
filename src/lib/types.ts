@@ -37,6 +37,8 @@ export interface RawTrendItem {
   seller_info?: string;
   /** Search keyword used for Google Trends cross-check. */
   keyword?: string;
+  /** aHash of thumbnail_image_url, computed at ingest (avoids re-hashing every run). */
+  image_hash?: string;
   date_scraped: string;
   /** First time this source item was seen (drives growth rate). */
   date_first_seen: string;

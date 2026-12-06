@@ -95,6 +95,7 @@ export async function perceptualHash(urlOrPath: string): Promise<string | null> 
   const buf = await loadBuffer(urlOrPath);
   const img = buf ? decodeImage(buf) : null;
   const hash = img ? aHash(img) : null;
-  hashCache.set(urlOrPath, hash);
+  // Only cache successes — a transient fetch/decode failure must stay retryable.
+  if (hash) hashCache.set(urlOrPath, hash);
   return hash;
 }

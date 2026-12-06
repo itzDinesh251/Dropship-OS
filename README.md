@@ -66,7 +66,8 @@ Every item is normalized into one schema and appended to **`Raw_Trend_Feed`**:
 
 - **Perceptual hash**: thumbnails are decoded (pure-JS jpeg/png) and hashed with
   **aHash** (8×8 average hash); Hamming distance ≤ 8 flags the same product photo
-  across platforms (`src/lib/imagehash.ts`).
+  across platforms (`src/lib/imagehash.ts`). Hashes are computed **at ingest**
+  and persisted on each row, so later runs never re-fetch thumbnails.
 - **Fuzzy name matching**: token Jaccard + Levenshtein ratio (≥ 0.72) catches the
   same product under different names ("Heatless Curling Rod Headband" vs
   "Heatless Curling Set"). Union-find clusters both signals (`src/lib/dedupe.ts`).
@@ -82,6 +83,11 @@ Every item is normalized into one schema and appended to **`Raw_Trend_Feed`**:
   cross-platform saturates at 3 platforms, momentum comes from the Google Trends /
   Amazon signals captured in Stage 1. Only items above `SCORE_THRESHOLD` (default
   0.35) survive, capped at `TOP_N_PER_WEEK` (default 20) → **`Scored_Candidates`**.
+  The candidate table is **reconciled** every run: pending rows that fall below
+  the gate are removed (spec: "keep only items scoring above threshold"), while
+  reviewed (approved/rejected) rows are kept as history.
+- **Retention**: raw rows older than `RAW_RETENTION_DAYS` (default 45) are pruned
+  after discovery, bounding storage and keeping the O(n²) cluster scan fast.
 
 ### Stage 3 — Auto-sourcing (supplier matching)
 
@@ -153,18 +159,36 @@ See [`.env.example`](.env.example) for the full annotated list. Highlights:
 | `CRON_SECRET` | Protects `/api/cron/*` |
 | `SLACK_WEBHOOK_URL` / `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` / `EMAIL_WEBHOOK_URL` | Digest channels |
 | `AIRTABLE_API_KEY` + `AIRTABLE_BASE_ID` | Mirror runs into Airtable (below) |
+| `GOOGLE_SHEETS_WEBHOOK_URL` | Mirror runs into Google Sheets via Apps Script (below) |
+| `RAW_RETENTION_DAYS` | Raw feed retention window (default 45) |
 
 ## Airtable / Google Sheets output (spec tables)
 
-When `AIRTABLE_*` is set, every pipeline run is mirrored into two tables:
+Every pipeline run is mirrored into two tables — **`Raw_Trend_Feed`** and
+**`Scored_Candidates`** — via whichever sink(s) you configure:
 
+**Airtable** (`AIRTABLE_API_KEY` + `AIRTABLE_BASE_ID`):
 - **`Raw_Trend_Feed`** — `product_name, source_platform, content_url, views, likes,
   comments, shares, sold_count, thumbnail_image_url, seller_info, date_scraped`
 - **`Scored_Candidates`** — `product_name, platforms, content_url, score, engagement_growth_rate,
   cross_platform_mentions, google_trends_momentum, thumbnail_image_url, status, date_scored,
   supplier_1_link, supplier_1_price, supplier_1_name, supplier_1_moq, … supplier_3_*`
 
-A Google Sheets alternative is a two-node swap in the n8n workflow (Sheets append node).
+**Google Sheets** (`GOOGLE_SHEETS_WEBHOOK_URL`) — zero-infra mirror: create a Sheet
+with two tabs named `Raw_Trend_Feed` and `Scored_Candidates`, attach this Apps Script
+(`Extensions → Apps Script`), deploy as a web app ("Who has access: Anyone"), and
+put its URL in the env var:
+
+```js
+function doPost(e) {
+  const { table, rows } = JSON.parse(e.postData.contents);
+  const sheet = SpreadsheetApp.getActive().getSheetByName(table);
+  const keys = Object.keys(rows[0] || {});
+  if (sheet.getLastRow() === 0) sheet.appendRow(keys);
+  rows.forEach(r => sheet.appendRow(keys.map(k => r[k] ?? "")));
+  return ContentService.createTextOutput("ok");
+}
+```
 
 ## n8n workflow (optional orchestration)
 

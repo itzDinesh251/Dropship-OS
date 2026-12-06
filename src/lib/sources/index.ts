@@ -4,14 +4,13 @@
 // falls back to the demo feed when no scraper credential is configured.
 
 import type { RawTrendItem, SourceKey, TrendSignal } from "../types";
-import { config, pipelineMode } from "../env";
+import { pipelineMode } from "../env";
 import {
   generateDemoRawItems,
   demoTrendSignals,
   demoRunIndex,
   bumpDemoRunIndex,
 } from "../demo/seed";
-import { runApifyActor, asNum, asStr } from "./apify";
 import { discoverTikTok } from "./tiktok";
 import { discoverMetaAds } from "./meta-ads";
 import { discoverPinterest } from "./pinterest";
@@ -68,4 +67,4 @@ export async function discover(sourceKey: SourceKey, runId: string): Promise<Dis
   }
 }
 
-export { config, runApifyActor, asNum, asStr, generateDemoRawItems, demoTrendSignals, demoRunIndex, bumpDemoRunIndex };
+export { bumpDemoRunIndex };

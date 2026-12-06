@@ -5,21 +5,26 @@
 
 import { randomUUID } from "crypto";
 import type { PipelineRun, RunLog, SourceKey, ScoredCandidate, TrendSignal } from "./types";
-import { pipelineMode } from "./env";
-import { SOURCES, discover, bumpDemoRunIndex } from "./sources";
+import { config, pipelineMode } from "./env";
+import { SOURCES, discover } from "./sources";
+import { bumpDemoRunIndex } from "./demo/seed";
 import { mergeRawItems } from "./dedupe";
+import { perceptualHash } from "./imagehash";
 import { scoreProducts } from "./scoring";
 import { findSuppliers } from "./sourcing";
 import {
   getDb,
   appendRawItems,
   upsertCandidates,
+  reconcileCandidates,
+  pruneRawFeed,
   addRun,
   newId,
   getTrendSignals,
   setTrendSignals,
 } from "./store";
 import { mirrorRawItems, mirrorCandidates } from "./airtable";
+import { mirrorSheetsRawItems, mirrorSheetsCandidates } from "./sheets";
 
 export interface RunOptions {
   /** Restrict discovery to these sources (default: scheduled set). */
@@ -29,12 +34,18 @@ export interface RunOptions {
   digest?: boolean;
 }
 
-function timed(logs: RunLog[], stage: string, detail: string, fn: () => Promise<number | void>) {
+function timed(logs: RunLog[], stage: string, detail: string, fn: () => Promise<number | string | void>) {
   return (async () => {
     const t0 = Date.now();
     try {
-      const count = await fn();
-      logs.push({ stage, detail, count: typeof count === "number" ? count : undefined, ms: Date.now() - t0, ok: true });
+      const result = await fn();
+      logs.push({
+        stage,
+        detail: typeof result === "string" ? `${detail} — ${result}` : detail,
+        count: typeof result === "number" ? result : undefined,
+        ms: Date.now() - t0,
+        ok: true,
+      });
     } catch (err) {
       logs.push({
         stage,
@@ -75,10 +86,17 @@ export async function runPipeline(opts: RunOptions = {}): Promise<PipelineRun> {
     sources.map((src) =>
       timed(logs, "Stage 1 · Discovery", `${src.label} (${src.tool})`, async () => {
         const res = await discover(src.key, runId);
+        // Compute perceptual hashes at ingest and persist them on the row —
+        // Stage 2 then reuses stored hashes instead of re-fetching thumbnails.
+        for (const item of res.items) {
+          if (!item.image_hash && item.thumbnail_image_url) {
+            item.image_hash = (await perceptualHash(item.thumbnail_image_url)) ?? undefined;
+          }
+        }
         const added = await appendRawItems(res.items);
         rawAdded += added;
         collectedSignals.push(...res.signals);
-        await mirrorRawItems(res.items);
+        await Promise.all([mirrorRawItems(res.items), mirrorSheetsRawItems(res.items)]);
         if (res.error) {
           logs.push({
             stage: "Stage 1 · Discovery",
@@ -93,6 +111,11 @@ export async function runPipeline(opts: RunOptions = {}): Promise<PipelineRun> {
     ),
   );
   run.stats.raw_added = rawAdded;
+
+  // Retention: bound the feed so Stage 2 dedup + storage stay fast over time.
+  await timed(logs, "Stage 1 · Discovery", `Retention prune (>${config.rawRetentionDays} days)`, async () => {
+    return pruneRawFeed(config.rawRetentionDays);
+  });
 
   // Persist momentum signals (Google Trends / Amazon / Pinterest) for scoring.
   if (collectedSignals.length > 0) {
@@ -115,9 +138,11 @@ export async function runPipeline(opts: RunOptions = {}): Promise<PipelineRun> {
     const db = await getDb();
     const merged = await mergeRawItems(db.raw_trend_feed);
     const candidates = scoreProducts(merged, db.trend_signals);
-    await upsertCandidates(candidates);
-    run.stats.candidates_total = candidates.length;
-    return candidates.length;
+    // Spec: "keep only items scoring above threshold" — pending rows that
+    // dropped out are removed; reviewed rows survive as history.
+    const { kept, dropped } = await reconcileCandidates(candidates);
+    run.stats.candidates_total = kept;
+    return `${kept} kept, ${dropped} dropped`;
   });
 
   // ── Stage 3 · Auto-sourcing ──────────────────────────────────────────────
@@ -142,10 +167,10 @@ export async function runPipeline(opts: RunOptions = {}): Promise<PipelineRun> {
     return updates.length;
   });
 
-  // Airtable mirror of the scored table
-  await timed(logs, "Storage", "Mirror Scored_Candidates → Airtable", async () => {
+  // Data mirrors of the scored table (Airtable + Google Sheets)
+  await timed(logs, "Storage", "Mirror Scored_Candidates → Airtable / Google Sheets", async () => {
     const db = await getDb();
-    await mirrorCandidates(db.scored_candidates);
+    await Promise.all([mirrorCandidates(db.scored_candidates), mirrorSheetsCandidates(db.scored_candidates)]);
     return db.scored_candidates.length;
   });
 
