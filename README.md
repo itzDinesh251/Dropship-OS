@@ -153,6 +153,19 @@ no client-exposed prefixes (`NEXT_PUBLIC_` etc.), and the page's small script
 only calls same-origin endpoints. `.env*` is gitignored; `.env.example` holds
 placeholders only.
 
+**Login hardening:** the login endpoint is brute-force protected
+server-side — a **global** failed-attempt counter (deliberately not per-IP,
+so rotating IPs or headers cannot bypass it) locks the endpoint for
+`LOGIN_LOCKOUT_MINUTES` (default 15) after `LOGIN_MAX_ATTEMPTS` (default 5)
+failures; every failed attempt is delayed `LOGIN_FAIL_DELAY_S` (default 1s)
+first. While locked, even the correct PIN is refused. Sessions last
+`SESSION_TTL_DAYS` (default 7) days; adjust both in Settings → Environment
+Variables or in `.env` locally.
+
+**`GOOGLE_SERVICE_ACCOUNT_JSON`:** paste the key **raw JSON, exactly as
+Google gives it** (the whole file contents starting with `{` — newlines are
+fine, no base64 or escaping needed). A base64-encoded copy is also accepted.
+
 **Access restriction (Hobby plan):** Vercel's *Password Protection* is a Pro
 feature, so this project uses an **app-level password gate** enforced
 server-side (`trendscout/web.py`, tests in `tests/test_web.py`). Vercel's own

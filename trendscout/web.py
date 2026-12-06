@@ -8,6 +8,13 @@ Security model (all enforcement is server-side):
     button is cosmetic; this is the real gate.
   * The session cookie is HMAC-signed with APP_PASSWORD and expires; passwords
     are compared with hmac.compare_digest (constant time).
+  * Login is brute-force protected SERVER-SIDE: a global failed-attempt
+    counter (keyed to nobody — deliberately NOT per-IP, so rotating IPs or
+    headers cannot bypass it) locks the endpoint after LOGIN_MAX_ATTEMPTS
+    failures for LOGIN_LOCKOUT_MINUTES, and every failed attempt is delayed
+    by LOGIN_FAIL_DELAY_S first.
+  * Session lifetime is SESSION_TTL_DAYS (default 7 days); after expiry the
+    PIN must be re-entered.
   * Secrets are read from environment variables only, exclusively in this
     server layer — the page's small JS calls same-origin endpoints and never
     sees a credential.
@@ -27,7 +34,32 @@ from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs
 
 COOKIE_NAME = "ts_session"
-SESSION_TTL_S = 7 * 24 * 3600
+SESSION_TTL_DAYS_DEFAULT = 7.0
+
+
+def session_ttl_s() -> int:
+    """Session lifetime in seconds (SESSION_TTL_DAYS env, default 7 days)."""
+    try:
+        days = float(os.environ.get("SESSION_TTL_DAYS", SESSION_TTL_DAYS_DEFAULT))
+    except (TypeError, ValueError):
+        days = SESSION_TTL_DAYS_DEFAULT
+    return max(60, int(days * 86400))
+
+
+def _login_policy() -> tuple[int, int, float]:
+    """(max_attempts, lockout_minutes, per-failure delay seconds) from env."""
+
+    def _num(name: str, default, cast):
+        try:
+            return cast(os.environ.get(name, default))
+        except (TypeError, ValueError):
+            return cast(default)
+
+    return (
+        max(1, _num("LOGIN_MAX_ATTEMPTS", "5", int)),
+        max(1, _num("LOGIN_LOCKOUT_MINUTES", "15", int)),
+        max(0.0, _num("LOGIN_FAIL_DELAY_S", "1", float)),
+    )
 
 # ── session cookies ─────────────────────────────────────────────────────────
 
@@ -237,6 +269,30 @@ def _load_state(cfg) -> list:
         return []
 
 
+# ── login brute-force state (server-side, GLOBAL counter — never per-IP, so
+#    changing IP / X-Forwarded-For / any header cannot bypass the lockout) ──
+
+
+def _load_login_state(data_dir: str) -> dict:
+    try:
+        with open(os.path.join(data_dir, "login_state.json")) as f:
+            st = json.load(f)
+        return {"fails": int(st.get("fails", 0)), "locked_until": float(st.get("locked_until", 0))}
+    except (OSError, ValueError, TypeError):
+        return {"fails": 0, "locked_until": 0.0}
+
+
+def _save_login_state(data_dir: str, st: dict) -> None:
+    import tempfile
+
+    os.makedirs(data_dir, exist_ok=True)
+    path = os.path.join(data_dir, "login_state.json")
+    fd, tmp = tempfile.mkstemp(dir=data_dir, suffix=".tmp")
+    with os.fdopen(fd, "w") as f:
+        json.dump({"fails": int(st.get("fails", 0)), "locked_until": float(st.get("locked_until", 0))}, f)
+    os.replace(tmp, path)
+
+
 # ── request dispatcher (pure function; the Vercel handler is a thin shim) ───
 
 
@@ -250,6 +306,7 @@ def handle(
     runner=None,
     syncer=None,
     state_reader=None,
+    data_dir: str | None = None,
 ) -> tuple[int, dict, str]:
     secret = os.environ.get("APP_PASSWORD", "") if secret is None else (secret or "")
 
@@ -257,16 +314,50 @@ def handle(
         return 503, _html_headers(), setup_html()
 
     if route == "login" and method == "POST":
-        h = {k.lower(): v for k, v in (headers or {}).items()}
+        if data_dir is None:
+            from .config import get_config
+
+            data_dir = get_config().data_dir
+        max_attempts, lock_minutes, fail_delay = _login_policy()
+        now = time.time()
+        st = _load_login_state(data_dir)
+
+        # 1) locked? refuse EVERYTHING (even the right PIN) until it expires.
+        if st["locked_until"] > now:
+            wait_s = int(st["locked_until"] - now) + 1
+            return (
+                429,
+                {**_html_headers(), "Retry-After": str(wait_s)},
+                login_html(f"Too many attempts — locked for {(wait_s + 59) // 60} minute(s)"),
+            )
+        # 2) previous lock expired: counter starts fresh.
+        if st["fails"] >= max_attempts:
+            st = {"fails": 0, "locked_until": 0.0}
+
         form = parse_qs((body or b"").decode("utf-8", "replace"))
         pw = (form.get("password") or [""])[0]
         if pw and hmac.compare_digest(pw, secret):
-            exp = int(time.time()) + SESSION_TTL_S
+            _save_login_state(data_dir, {"fails": 0, "locked_until": 0.0})
+            ttl = session_ttl_s()
             cookie = (
-                f"{COOKIE_NAME}={sign_session(secret, exp)}; Path=/; HttpOnly; "
-                f"SameSite=Lax; Max-Age={SESSION_TTL_S}"
+                f"{COOKIE_NAME}={sign_session(secret, int(time.time()) + ttl)}; Path=/; HttpOnly; "
+                f"SameSite=Lax; Max-Age={ttl}"
             )
             return 302, {"Location": "/", "Set-Cookie": cookie, **_SECURITY_HEADERS}, ""
+
+        # 3) failed attempt: deliberate server-side delay, then count it.
+        if fail_delay:
+            time.sleep(fail_delay)
+        st["fails"] += 1
+        if st["fails"] >= max_attempts:
+            st["locked_until"] = now + lock_minutes * 60
+            _save_login_state(data_dir, st)
+            return (
+                429,
+                {**_html_headers(), "Retry-After": str(lock_minutes * 60)},
+                login_html(f"Too many attempts — locked for {lock_minutes} minute(s)"),
+            )
+        _save_login_state(data_dir, st)
         return 401, _html_headers(), login_html("Wrong password")
 
     if route == "logout":

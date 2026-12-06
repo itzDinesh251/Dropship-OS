@@ -52,6 +52,30 @@ class CsvReviewWriter:
         return self.path
 
 
+def parse_service_account_json(raw: str) -> dict:
+    """Parse GOOGLE_SERVICE_ACCOUNT_JSON from either accepted form.
+
+    Accepts the key exactly as Google hands it over (raw JSON, newlines and
+    all) OR a base64-encoded copy of that JSON (single line). Returns the
+    parsed dict; raises ValueError with a clear message on anything else.
+    """
+    import base64
+
+    text = (raw or "").strip()
+    if not text:
+        raise ValueError("GOOGLE_SERVICE_ACCOUNT_JSON is empty")
+    if text.startswith("{"):
+        return json.loads(text)
+    try:
+        decoded = base64.b64decode("".join(text.split()), validate=True).decode("utf-8")
+        return json.loads(decoded)
+    except Exception:
+        raise ValueError(
+            "GOOGLE_SERVICE_ACCOUNT_JSON must be the service-account key as "
+            "raw JSON (starts with '{') or base64-encoded JSON"
+        ) from None
+
+
 class GoogleSheetWriter:
     """Google Sheet review table via gspread + a service account.
 
@@ -63,7 +87,7 @@ class GoogleSheetWriter:
         import gspread
 
         if credentials_json:
-            gc = gspread.service_account_from_dict(json.loads(credentials_json))
+            gc = gspread.service_account_from_dict(parse_service_account_json(credentials_json))
         else:
             gc = gspread.service_account(filename=credentials_file)
         sh = gc.open_by_key(sheet_id)

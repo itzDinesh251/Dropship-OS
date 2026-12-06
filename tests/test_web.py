@@ -113,14 +113,24 @@ def test_forged_cookie_cannot_run():
 # ── login / logout ──────────────────────────────────────────────────────────
 
 
-def test_login_wrong_password_no_cookie():
-    status, headers, _ = handle("POST", "login", {}, b"password=wrong", secret=PW)
+def _no_delay(monkeypatch):
+    monkeypatch.setenv("LOGIN_FAIL_DELAY_S", "0")
+
+
+def test_login_wrong_password_no_cookie(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    status, headers, _ = handle(
+        "POST", "login", {}, b"password=wrong", secret=PW, data_dir=str(tmp_path)
+    )
     assert status == 401
     assert "Set-Cookie" not in headers
 
 
-def test_login_correct_password_sets_httponly_cookie():
-    status, headers, _ = handle("POST", "login", {}, b"password=test-pin-1234", secret=PW)
+def test_login_correct_password_sets_httponly_cookie(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    status, headers, _ = handle(
+        "POST", "login", {}, b"password=test-pin-1234", secret=PW, data_dir=str(tmp_path)
+    )
     assert status == 302
     cookie = headers.get("Set-Cookie", "")
     assert COOKIE_NAME in cookie and "HttpOnly" in cookie and "SameSite=Lax" in cookie
@@ -133,3 +143,99 @@ def test_logout_clears_cookie():
     status, headers, _ = handle("POST", "logout", _authed(), secret=PW)
     assert status == 302
     assert "Max-Age=0" in headers.get("Set-Cookie", "")
+
+
+# ── brute-force protection (server-side, GLOBAL counter — not per-IP) ──────
+
+
+def _login(pw: str, data_dir, headers=None):
+    body = f"password={pw}".encode()
+    return handle("POST", "login", headers or {}, body, secret=PW, data_dir=str(data_dir))
+
+
+def test_five_failures_lock_login_and_correct_pin_also_refused(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    monkeypatch.setenv("LOGIN_MAX_ATTEMPTS", "5")
+    monkeypatch.setenv("LOGIN_LOCKOUT_MINUTES", "15")
+    for i in range(4):
+        assert _login(f"wrong-{i}", tmp_path)[0] == 401
+    status, headers, body = _login("wrong-5", tmp_path)
+    assert status == 429
+    assert "Retry-After" in headers and "15 minute" in body
+    # even the CORRECT PIN is refused while locked — no bypass
+    assert _login(PW, tmp_path)[0] == 429
+
+
+def test_lockout_counter_is_global_not_per_ip_or_header(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    monkeypatch.setenv("LOGIN_MAX_ATTEMPTS", "5")
+    for i in range(4):
+        assert (
+            _login(f"wrong-{i}", tmp_path, headers={"X-Forwarded-For": f"10.0.0.{i}"})[0]
+            == 401
+        )
+    # rotating IP / spoofed headers does NOT reset the counter
+    status, _, _ = _login("wrong-5", tmp_path, headers={"X-Forwarded-For": "203.0.113.7"})
+    assert status == 429
+
+
+def test_lockout_expires_and_success_resets_counter(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    monkeypatch.setenv("LOGIN_MAX_ATTEMPTS", "5")
+    monkeypatch.setenv("LOGIN_LOCKOUT_MINUTES", "15")
+    for i in range(5):
+        _login(f"wrong-{i}", tmp_path)
+    st_path = tmp_path / "login_state.json"
+    st = json.loads(st_path.read_text())
+    st["locked_until"] = time.time() - 1  # simulate the window passing
+    st_path.write_text(json.dumps(st))
+    status, _, _ = _login(PW, tmp_path)
+    assert status == 302
+    st = json.loads(st_path.read_text())
+    assert st["fails"] == 0 and st["locked_until"] == 0.0
+
+
+def test_success_resets_failed_attempt_counter(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    monkeypatch.setenv("LOGIN_MAX_ATTEMPTS", "5")
+    for _ in range(2):
+        assert _login("wrong", tmp_path)[0] == 401
+    assert _login(PW, tmp_path)[0] == 302
+    # counter was reset: two more failures are 401s, not a lockout
+    for _ in range(2):
+        assert _login("wrong", tmp_path)[0] == 401
+
+
+def test_failed_attempt_delay_is_enforced_server_side(tmp_path, monkeypatch):
+    slept: list = []
+    monkeypatch.setenv("LOGIN_FAIL_DELAY_S", "2.5")
+    monkeypatch.setattr(time, "sleep", lambda s: slept.append(s))
+    assert _login("wrong", tmp_path)[0] == 401
+    assert slept == [2.5]
+    # a successful login never pays the delay
+    slept.clear()
+    assert _login(PW, tmp_path)[0] == 302
+    assert slept == []
+
+
+# ── session lifetime (SESSION_TTL_DAYS, default 7 days) ─────────────────────
+
+
+def test_session_ttl_defaults_to_seven_days(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    monkeypatch.delenv("SESSION_TTL_DAYS", raising=False)
+    status, headers, _ = handle(
+        "POST", "login", {}, b"password=test-pin-1234", secret=PW, data_dir=str(tmp_path)
+    )
+    assert status == 302
+    assert "Max-Age=604800" in headers.get("Set-Cookie", "")
+
+
+def test_session_ttl_env_configurable(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    monkeypatch.setenv("SESSION_TTL_DAYS", "0.5")  # 12 hours
+    status, headers, _ = handle(
+        "POST", "login", {}, b"password=test-pin-1234", secret=PW, data_dir=str(tmp_path)
+    )
+    assert status == 302
+    assert "Max-Age=43200" in headers.get("Set-Cookie", "")
