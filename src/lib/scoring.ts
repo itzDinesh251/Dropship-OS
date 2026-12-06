@@ -27,6 +27,14 @@ function clamp01(x: number): number {
   return Math.max(0, Math.min(1, x));
 }
 
+/** Word/phrase containment: "fan" must not match "fantastic", but must match
+ * "portable neck fan cooler". */
+function containsPhrase(haystack: string, phrase: string): boolean {
+  if (!phrase) return false;
+  const esc = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[^a-z0-9])${esc}(?:$|[^a-z0-9])`).test(haystack);
+}
+
 function trendMomentumFor(product: MergedProduct, signals: TrendSignal[]): number {
   const kw = (product.keyword ?? "").toLowerCase().trim();
   const name = product.canonical_name.toLowerCase();
@@ -36,8 +44,8 @@ function trendMomentumFor(product: MergedProduct, signals: TrendSignal[]): numbe
     if (k.length < 3) continue; // tiny keywords would match everything
     const match =
       k === kw ||
-      (kw.length >= 3 && (kw.includes(k) || k.includes(kw))) ||
-      name.includes(k);
+      (kw.length >= 3 && (containsPhrase(kw, k) || containsPhrase(k, kw))) ||
+      containsPhrase(name, k);
     // Multiple signals can match — take the strongest evidence, not the first.
     if (match) best = Math.max(best, clamp01(s.momentum / 100));
   }

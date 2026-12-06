@@ -74,7 +74,6 @@ export async function discoverMetaAds(runId: string): Promise<DiscoverResult> {
           keyword: asStr(r.title ?? r.pageName),
           date_scraped: now,
           date_first_seen: safeIsoDate(r.startDate ?? r.start_date, now),
-          baseline_engagement_score: 0,
         });
       });
   }
@@ -101,6 +100,5 @@ function mineaRowToItem(r: Record<string, unknown>, runId: string, now: string):
     keyword: asStr(r.product_name ?? r.ad_name),
     date_scraped: now,
     date_first_seen: safeIsoDate(r.first_seen, now),
-    baseline_engagement_score: 0,
   };
 }

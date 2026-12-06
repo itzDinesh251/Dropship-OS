@@ -6,6 +6,7 @@ import { promises as fs } from "fs";
 import path from "path";
 import { randomUUID } from "crypto";
 import { config } from "./env";
+import { engagementScore } from "./scoring";
 import type {
   DigestRecord,
   PipelineRun,
@@ -94,16 +95,32 @@ export async function appendRawItems(items: RawTrendItem[]): Promise<number> {
   for (const item of items) {
     const idx = db.raw_trend_feed.findIndex((r) => r.id === item.id);
     if (idx >= 0) {
-      // Keep first-seen/baseline/image_hash, refresh metrics + scrape date.
+      const prev = db.raw_trend_feed[idx];
+      // A stored baseline > 0 is the first-seen engagement snapshot — never
+      // overwrite it (that's what growth is measured against). Rows without a
+      // usable baseline (legacy rows, adapter sentinels) get healed here.
+      const healedBaseline =
+        item.baseline_engagement_score || engagementScore(item.engagement_metrics);
       db.raw_trend_feed[idx] = {
-        ...db.raw_trend_feed[idx],
+        ...prev,
         ...item,
-        date_first_seen: db.raw_trend_feed[idx].date_first_seen,
-        baseline_engagement_score: db.raw_trend_feed[idx].baseline_engagement_score,
-        image_hash: item.image_hash ?? db.raw_trend_feed[idx].image_hash,
+        date_first_seen: prev.date_first_seen,
+        baseline_engagement_score:
+          prev.baseline_engagement_score && prev.baseline_engagement_score > 0
+            ? prev.baseline_engagement_score
+            : healedBaseline,
+        image_hash: item.image_hash ?? prev.image_hash,
       };
     } else {
-      db.raw_trend_feed.push(item);
+      // New row: snapshot engagement at first observation as the growth
+      // baseline (demo rows carry an explicit seed baseline; live rows use
+      // their first-seen metrics). "engagement_growth_rate" then measures
+      // growth ABOVE discovery, not absolute volume.
+      db.raw_trend_feed.push({
+        ...item,
+        baseline_engagement_score:
+          item.baseline_engagement_score || engagementScore(item.engagement_metrics),
+      });
       added++;
     }
   }

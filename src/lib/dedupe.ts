@@ -64,11 +64,23 @@ interface HashedItem {
   hash: string | null;
 }
 
-function linked(a: HashedItem, b: HashedItem): boolean {
-  const sim = nameSimilarity(a.item.product_name, b.item.product_name);
-  if (sim >= 0.72) return true; // fuzzy name match
-  if (a.hash && b.hash && hamming(a.hash, b.hash) <= 12 && sim >= 0.3) return true; // same photo (band 12: realistic thumb crops/trim)
-  return false;
+/** Exact similarity from precomputed forms (no re-normalizing per pair). */
+function simFrom(normA: string, toksA: Set<string>, normB: string, toksB: Set<string>): number {
+  return 0.55 * jaccard(toksA, toksB) + 0.45 * levenshteinRatio(normA, normB);
+}
+
+/**
+ * Upper bound on nameSimilarity from sizes alone: Jaccard ≤ min/max (token
+ * counts), Levenshtein ratio ≤ 1 − |Δlen|/max(len). Pairs whose bound can't
+ * clear a gate are skipped outright — identical clustering, but the O(n²)
+ * scan stops paying a Levenshtein DP per pair (matters at live-feed scale).
+ */
+function simUpperBound(sizeA: number, sizeB: number, lenA: number, lenB: number): number {
+  const smax = Math.max(sizeA, sizeB);
+  const jacUB = smax ? Math.min(sizeA, sizeB) / smax : 0;
+  const lmax = Math.max(lenA, lenB);
+  const levUB = lmax ? 1 - (lmax - Math.min(lenA, lenB)) / lmax : 0;
+  return 0.55 * jacUB + 0.45 * levUB;
 }
 
 function fnv1a(s: string): string {
@@ -136,7 +148,13 @@ export async function mergeRawItems(items: RawTrendItem[]): Promise<MergedProduc
     hashed.push({ item, hash: hashMemo.get(item.thumbnail_image_url)! });
   }
 
-  // Union-find
+  // Union-find over the two link rules:
+  //   · fuzzy name match: exact similarity ≥ 0.72
+  //   · same photo: perceptual-hash Hamming ≤ 12 (realistic thumb crops/trim)
+  //     AND name similarity ≥ 0.3
+  // Upper-bound pruning skips pairs that provably can't link (same clusters).
+  const norms = hashed.map((h) => normalizeName(h.item.product_name));
+  const toks = norms.map((n) => new Set(n.split(" ").filter(Boolean)));
   const parent = hashed.map((_, i) => i);
   const find = (x: number): number => (parent[x] === x ? x : (parent[x] = find(parent[x])));
   const union = (a: number, b: number) => {
@@ -146,7 +164,17 @@ export async function mergeRawItems(items: RawTrendItem[]): Promise<MergedProduc
   };
   for (let i = 0; i < hashed.length; i++) {
     for (let j = i + 1; j < hashed.length; j++) {
-      if (find(i) !== find(j) && linked(hashed[i], hashed[j])) union(i, j);
+      if (find(i) === find(j)) continue;
+      const ub = simUpperBound(toks[i].size, toks[j].size, norms[i].length, norms[j].length);
+      if (ub < 0.3) continue; // neither rule can link these two
+      const hashClose =
+        hashed[i].hash !== null &&
+        hashed[j].hash !== null &&
+        hamming(hashed[i].hash as string, hashed[j].hash as string) <= 12;
+      const nameWorthy = ub >= 0.72;
+      if (!hashClose && !nameWorthy) continue;
+      const sim = simFrom(norms[i], toks[i], norms[j], toks[j]);
+      if ((nameWorthy && sim >= 0.72) || (hashClose && sim >= 0.3)) union(i, j);
     }
   }
 

@@ -44,7 +44,6 @@ export async function discoverReddit(runId: string): Promise<DiscoverResult> {
     keyword: asStr(r.title),
     date_scraped: now,
     date_first_seen: safeIsoDate(r.createdUtc ?? r.created_utc ?? r.createdAt, now),
-    baseline_engagement_score: 0,
   }));
   return { items, signals: [], mode: "live" };
 }

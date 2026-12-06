@@ -49,7 +49,6 @@ export async function discoverTikTok(runId: string): Promise<DiscoverResult> {
       date_first_seen: safeIsoDate(r.createTime ?? r.create_time, now),
       // Baseline 0 ⇒ growth = observed engagement velocity until history accrues
       // across runs (appendRawItems preserves the original baseline on refresh).
-      baseline_engagement_score: 0,
     };
   });
   return { items, signals: [], mode: "live" };

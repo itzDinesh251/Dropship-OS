@@ -77,7 +77,6 @@ export async function discoverTrends(runId: string): Promise<DiscoverResult> {
           keyword: asStr(r.title),
           date_scraped: now,
           date_first_seen: safeIsoDate(r.firstSeen ?? r.dateFirstAvailable, now),
-          baseline_engagement_score: 0,
         });
       });
     } catch (err) {

@@ -8,6 +8,7 @@ const { promises: fs } = await import("fs");
 const jpeg = (await import("jpeg-js")).default;
 const { perceptualHash, hamming } = await import("../src/lib/imagehash.ts");
 const { mergeRawItems } = await import("../src/lib/dedupe.ts");
+const { scoreProducts, engagementScore } = await import("../src/lib/scoring.ts");
 const store = await import("../src/lib/store.ts");
 
 let pass = 0;
@@ -195,6 +196,90 @@ check(
   clusters[0]?.canonical_name === "LED Sunset Projection Lamp",
   clusters[0]?.canonical_name,
 );
+
+// ── 7. Scoring math + ISO-week calendar locks ──────────────────────────────
+check("engagement weights = views+2·likes+4·comments+3·shares+25·sold",
+  engagementScore({ views: 1, likes: 1, comments: 1, shares: 1, sold_count: 1 }) === 35);
+
+check("isoWeekKey: mid-year Sunday", store.isoWeekKey(new Date("2026-12-06T12:00:00Z")) === "2026-W49");
+check("isoWeekKey: year boundary rolls back", store.isoWeekKey(new Date("2021-01-01T12:00:00Z")) === "2020-W53");
+check("isoWeekKey: Jan 1 Thursday starts W01", store.isoWeekKey(new Date("2026-01-01T12:00:00Z")) === "2026-W01");
+check("isoWeekKey: 53-week year end", store.isoWeekKey(new Date("2026-12-31T12:00:00Z")) === "2026-W53");
+
+const mkProduct = (key, name, opts = {}) => ({
+  canonical_key: key,
+  canonical_name: name,
+  thumbnail_image_url: "",
+  items: [{ id: `${key}_i1`, baseline_engagement_score: opts.baseline ?? 100, engagement_metrics: { views: opts.views ?? 10100 } }],
+  platforms: opts.platforms ?? ["TikTok", "IG", "FB Ads"],
+  content_links: [],
+  engagement_metrics: { views: opts.views ?? 10100 },
+  seller_info: undefined,
+  keyword: opts.keyword ?? name.toLowerCase(),
+  first_seen: new Date(Date.now() - 86_400_000).toISOString(),
+  last_seen: new Date().toISOString(),
+});
+
+// single-product cohort → growth term exactly 1 → total = 0.4·1 + 0.3·1 + 0.3·0.5
+const one = scoreProducts(
+  [mkProduct("p1", "Sunset Projection Lamp", { keyword: "sunset projection lamp" })],
+  [{ keyword: "sunset projection lamp", momentum: 50 }],
+  { threshold: 0, topN: 20 },
+);
+check("weighted formula exact (0.4+0.3+0.15=0.85)", one[0]?.scores.total === 0.85, String(one[0]?.scores.total));
+
+// multiple matching signals → strongest wins
+const maxM = scoreProducts(
+  [mkProduct("p2", "Stainless Steel Ice Face Roller", { keyword: "ice face roller" })],
+  [
+    { keyword: "ice face", momentum: 20 },
+    { keyword: "ice face roller", momentum: 80 },
+    { keyword: "face roller", momentum: 60 },
+  ],
+  { threshold: 0, topN: 20 },
+);
+check("momentum takes strongest matching signal", maxM[0]?.scores.google_trends_momentum === 0.8, String(maxM[0]?.scores.google_trends_momentum));
+
+// word-boundary: "fan" must NOT match "fantastic …"
+const bounded = scoreProducts(
+  [mkProduct("p3", "Fantastic Galaxy Star Projector", { keyword: "galaxy star projector" })],
+  [{ keyword: "fan", momentum: 90 }],
+  { threshold: 0, topN: 20 },
+);
+check("momentum is word-boundary safe (fan vs fantastic)",
+  bounded[0]?.scores.google_trends_momentum === 0, String(bounded[0]?.scores.google_trends_momentum));
+
+// threshold gate
+const weak = scoreProducts(
+  [mkProduct("p4", "Car Seat Gap Filler", { platforms: ["Amazon"], baseline: 0, views: 0, keyword: "seat gap filler" })],
+  [],
+  { threshold: 0.35, topN: 20 },
+);
+check("below-threshold candidate is dropped", weak.length === 0);
+
+// topN cap keeps the strongest growers
+const capped = scoreProducts(
+  [
+    mkProduct("c1", "Neck Fan Cooler", { keyword: "neck fan cooler", views: 30100 }),
+    mkProduct("c2", "Sunrise Alarm Clock", { keyword: "sunrise alarm clock", views: 20100 }),
+    mkProduct("c3", "Pet Grooming Brush", { keyword: "pet grooming brush", views: 10100 }),
+  ],
+  [],
+  { threshold: 0, topN: 2 },
+);
+check("topN caps the scored queue", capped.length === 2);
+check("topN keeps the strongest growers", capped[0]?.canonical_key === "c1" && capped[1]?.canonical_key === "c2");
+
+// growth = delta above the discovery snapshot, not absolute volume
+const race = scoreProducts(
+  [
+    mkProduct("g1", "Heatless Curling Set", { keyword: "heatless curling set", baseline: 10, views: 20010 }),
+    mkProduct("g2", "Juicer Blender Cup", { keyword: "juicer blender cup", baseline: 500000, views: 510000 }),
+  ],
+  [],
+  { threshold: 0, topN: 20 },
+);
+check("growth measures delta above baseline (not volume)", race[0]?.canonical_key === "g1", race.map((r) => r.canonical_key).join(","));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail > 0 ? 1 : 0);

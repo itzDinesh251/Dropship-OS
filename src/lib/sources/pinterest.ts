@@ -109,7 +109,6 @@ export async function discoverPinterest(runId: string): Promise<DiscoverResult> 
           keyword: asStr(r.title ?? r.keyword),
           date_scraped: now,
           date_first_seen: safeIsoDate(r.createdAt ?? r.createTime, now),
-          baseline_engagement_score: 0,
         });
       });
     } catch (err) {

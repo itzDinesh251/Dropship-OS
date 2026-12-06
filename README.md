@@ -23,7 +23,7 @@ Approving auto-imports the product as a **Shopify draft** via AutoDS/DSers — r
 npm install
 npm run dev          # → http://localhost:3000
 
-# Stage 2 integrity self-test (pHash robustness + review-continuity):
+# Stage 2 integrity self-test (hash robustness, identity + weekly queue, scoring math):
 node --experimental-strip-types --import ./scripts/register-ts.mjs scripts/selftest.mjs
 ```
 
@@ -77,7 +77,9 @@ Every item is normalized into one schema and appended to **`Raw_Trend_Feed`**:
   compared (they fall back to name matching until re-ingested).
 - **Fuzzy name matching**: token Jaccard + Levenshtein ratio (≥ 0.72) catches the
   same product under different names ("Heatless Curling Rod Headband" vs
-  "Heatless Curling Set"). Union-find clusters both signals (`src/lib/dedupe.ts`).
+  "Heatless Curling Set"). Union-find clusters both signals (`src/lib/dedupe.ts`)
+  with upper-bound pruning that skips provably-unlinkable pairs, keeping the
+  O(n²) scan cheap at live-feed scale.
   The cluster's representative name prefers clean product titles (≤ 8 words) over
   UGC/Reddit title paragraphs — it becomes the dashboard label **and the Shopify
   import title**. Candidate ids are stable across runs: when a cluster's shape
@@ -92,10 +94,15 @@ Every item is normalized into one schema and appended to **`Raw_Trend_Feed`**:
         + google_trends_momentum   × 0.3
   ```
 
-  Growth is cohort-normalized (log scale against the cohort's 90th-percentile
-  growth rate, so one runaway outlier can't crush every other product's growth
+  Growth is measured **above the discovery-time snapshot**: each raw row keeps a
+  `baseline_engagement_score` captured at first observation (demo rows carry a
+  seed baseline; live rows snapshot their first-seen metrics), so
+  `engagement_growth_rate` is genuine growth, not absolute volume. It is then
+  cohort-normalized (log scale against the cohort's 90th-percentile growth
+  rate, so one runaway outlier can't crush every other product's growth
   term), cross-platform saturates at 3 platforms, momentum comes from the Google
-  Trends / Amazon signals captured in Stage 1 (best matching signal wins). Only
+  Trends / Amazon signals captured in Stage 1 (strongest matching signal wins,
+  word-boundary matched so "fan" can't match "fantastic"). Only
   items above `SCORE_THRESHOLD` (default
   0.35) survive, capped at `TOP_N_PER_WEEK` (default 20) → **`Scored_Candidates`**.
   The candidate table is **reconciled** every run with weekly queue semantics
