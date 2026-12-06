@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "functions": {
+    "api/index.py": { "maxDuration": 300, "includeFiles": "trendscout/**" },
+    "api/login.py": { "maxDuration": 30, "includeFiles": "trendscout/**" },
+    "api/logout.py": { "maxDuration": 30, "includeFiles": "trendscout/**" },
+    "api/run.py": { "maxDuration": 300, "includeFiles": "trendscout/**" },
+    "api/state.py": { "maxDuration": 30, "includeFiles": "trendscout/**" },
+    "api/sync.py": { "maxDuration": 300, "includeFiles": "trendscout/**" }
+  },
+  "rewrites": [
+    { "source": "/", "destination": "/api/index" },
+    { "source": "/login", "destination": "/api/index" }
+  ]
+}

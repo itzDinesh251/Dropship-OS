@@ -1,0 +1,134 @@
+"""Stage 1 — Discovery. Scheduled scraping of trend sources via direct Apify
+actor calls (TikTok Shop daily; Meta Ads, Pinterest, Trends/Amazon, Reddit
+weekly), mapped into the unified Raw_Trend_Feed schema:
+
+    {product_name, source_platform, content_url, engagement_metrics,
+     thumbnail_image_url, date_scraped}
+
+Live mode never mixes synthetic rows into the feed — a failed source just
+reports the error and the other sources carry the run. Demo mode (no
+APIFY_TOKEN) serves the deterministic seed catalog instead.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+
+from .redaction import redact_secrets
+import time
+
+from .apify import as_num, as_str, run_actor
+from .config import Config, get_config, pipeline_mode
+from .demo_data import demo_trend_signals, generate_demo_raw_items, next_demo_run_idx
+
+# Trend signals from the most recent stage-1 run (read by stage 2).
+LAST_SIGNALS: list = []
+
+# Source registry: key -> (label, platform, actor input builder)
+SOURCES = [
+    ("tiktok", "TikTok Shop / Creative Center", "TikTok", {"searchQueries": ["tiktok made me buy it"], "resultsPerPage": 20}),
+    ("meta-ads", "Instagram + Facebook Ads", "IG / FB Ads", {"searchQueries": ["dropshipping"], "resultsPerPage": 20}),
+    ("pinterest", "Pinterest Trends", "Pinterest", {"searchQueries": ["trending products"], "resultsPerPage": 20}),
+    ("trends", "Amazon Movers & Shakers + Google Trends", "Amazon / Google Trends", {"keywords": ["trending products"], "maxItems": 20}),
+    ("reddit", "Reddit niche subreddits", "Reddit", {"searches": ["CoolGadgetsPhone", "shutupandtakemymoney"], "maxItems": 20}),
+]
+
+
+def _normalize_row(r: dict, platform: str, source_key: str) -> dict | None:
+    name = as_str(r.get("product_name") or r.get("title") or r.get("productName"))
+    url = as_str(r.get("content_url") or r.get("url") or r.get("link") or r.get("video_url"))
+    if not name or not url:
+        return None
+    now = time.time()
+    return {
+        "id": as_str(r.get("id") or f"{source_key}:{url}"),
+        "product_name": name,
+        "source_platform": platform,
+        "source_key": source_key,
+        "content_url": url,
+        "engagement_metrics": {
+            "views": as_num(r.get("views") or r.get("playCount") or r.get("videoPlayCount")),
+            "likes": as_num(r.get("likes") or r.get("diggCount")),
+            "comments": as_num(r.get("comments") or r.get("commentCount")),
+            "shares": as_num(r.get("shares") or r.get("shareCount")),
+            "sold_count": as_num(r.get("soldCount") or r.get("sold") or r.get("sales")),
+        },
+        "thumbnail_image_url": as_str(r.get("thumbnail_image_url") or r.get("thumbnailUrl") or r.get("imageUrl") or r.get("cover")),
+        "seller_info": as_str(r.get("seller_info") or r.get("authorName") or r.get("author")),
+        "keyword": as_str(r.get("keyword")),
+        "date_scraped": now,
+        "date_first_seen": now,
+        "image_hash": None,
+        "baseline_engagement_score": None,
+    }
+
+
+def _load_baselines(data_dir: str) -> dict:
+    path = os.path.join(data_dir, "baselines.json")
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_baselines(data_dir: str, baselines: dict) -> None:
+    os.makedirs(data_dir, exist_ok=True)
+    with open(os.path.join(data_dir, "baselines.json"), "w") as f:
+        json.dump(baselines, f)
+
+
+def stage1_discover_trends(cfg: Config | None = None) -> list:
+    """Return Raw_Trend_Feed rows. Plain function — any trigger can call it."""
+    cfg = cfg or get_config()
+    mode = pipeline_mode(cfg)
+    raw: list = []
+    signals: list = []
+
+    if mode == "demo":
+        run_idx = next_demo_run_idx(cfg.data_dir)
+        raw = generate_demo_raw_items(run_idx)
+        signals = demo_trend_signals()
+    else:
+        for key, _label, platform, run_input in SOURCES:
+            actor = cfg.actors.get(key)
+            if not actor:
+                continue
+            try:
+                items = run_actor(cfg.apify_token, actor, dict(run_input))
+                for r in items:
+                    row = _normalize_row(r, platform, key)
+                    if row:
+                        raw.append(row)
+            except Exception as err:
+                # NEVER mix synthetic rows into a live feed — record and move on.
+                print(f"[stage1] {key}: {redact_secrets(str(err))}")
+
+    # Growth baselines: first-seen engagement snapshot per row (persisted so
+    # later runs measure delta-against-baseline, not volume).
+    baselines = _load_baselines(cfg.data_dir)
+    for row in raw:
+        rid = row["id"]
+        if row.get("baseline_engagement_score") is not None:
+            continue
+        if rid not in baselines:
+            from .scoring import engagement_score
+
+            baselines[rid] = round(engagement_score(row["engagement_metrics"]))
+        row["baseline_engagement_score"] = baselines[rid]
+    if raw:
+        _save_baselines(cfg.data_dir, baselines)
+
+    # Signals are attached for stage 2 (demo supplies them; live trend-signal
+    # keywords come from the rows themselves).
+    if not signals:
+        seen = {}
+        for row in raw:
+            k = (row.get("keyword") or "").strip()
+            if k and k not in seen:
+                seen[k] = {"keyword": k, "momentum": 0}
+        signals = list(seen.values())
+    global LAST_SIGNALS
+    LAST_SIGNALS = signals  # read by stage 2
+    return raw

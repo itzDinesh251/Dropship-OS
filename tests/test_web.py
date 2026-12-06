@@ -1,0 +1,288 @@
+"""Web-layer security locks: the gate must be server-side and total.
+
+Proves: nothing visible before login, every action endpoint 401s without a
+valid session (so no one can burn Apify/Shopify credits unauthenticated),
+cookies are signed + expiring, and an unconfigured deployment fails closed.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+
+from trendscout.web import (
+    COOKIE_NAME,
+    handle,
+    sign_session,
+    verify_session,
+)
+
+PW = "test-pin-1234"
+
+
+def _authed():
+    exp = int(time.time()) + 3600
+    return {"Cookie": f"{COOKIE_NAME}={sign_session(PW, exp)}"}
+
+
+# ── session cookies ─────────────────────────────────────────────────────────
+
+
+def test_cookie_roundtrip():
+    exp = int(time.time()) + 60
+    assert verify_session(PW, sign_session(PW, exp))
+
+
+def test_cookie_tamper_rejected():
+    exp = int(time.time()) + 60
+    cookie = sign_session(PW, exp)
+    assert not verify_session(PW, cookie[:-1] + ("0" if cookie[-1] != "0" else "1"))
+    assert not verify_session("other-secret", cookie)
+
+
+def test_cookie_expiry_rejected():
+    exp = int(time.time()) - 1
+    assert not verify_session(PW, sign_session(PW, exp))
+
+
+# ── fail-closed when unconfigured ───────────────────────────────────────────
+
+
+def test_no_password_app_refuses_to_serve():
+    status, _h, body = handle("GET", "page", {}, secret="")
+    assert status == 503
+    assert "APP_PASSWORD" in body
+
+
+# ── page gate: nothing visible before login ─────────────────────────────────
+
+
+def test_unauthenticated_page_shows_only_login_form():
+    status, _h, body = handle("GET", "page", {}, secret=PW)
+    assert status == 200
+    assert "Sign in" in body and "password" in body
+    # the dashboard surface must NOT be in the payload at all
+    assert "Run Research" not in body
+    assert "Sync approvals" not in body
+    assert "product_name" not in body and "supplier" not in body.lower().replace("suppliers yet", "")
+
+
+def test_authenticated_page_shows_dashboard_with_buttons():
+    ran = []
+    status, _h, body = handle(
+        "GET", "page", _authed(), secret=PW,
+        state_reader=lambda: [{"product_name": "LED Lamp", "score": 0.9, "platforms": "TikTok",
+                               "proof_links": "TikTok: https://www.tiktok.com/@x/video/1",
+                               "Approve/Reject": "Pending", "Import_Status": ""}],
+    )
+    assert status == 200
+    assert "Run Research" in body and "LED Lamp" in body
+    assert "https://www.tiktok.com/@x/video/1" in body  # clickable proof
+
+
+# ── action endpoints: auth is enforced server-side, not by hiding buttons ───
+
+
+def test_run_rejects_unauthenticated_and_never_runs():
+    ran = []
+    status, _h, body = handle("POST", "run", {}, secret=PW, runner=lambda: ran.append(1) or [])
+    assert status == 401
+    assert ran == []  # pipeline NEVER started — no credits consumed
+    assert json.loads(body)["error"] == "unauthorized"
+
+
+def test_state_and_sync_reject_unauthenticated():
+    assert handle("GET", "state", {}, secret=PW)[0] == 401
+    assert handle("POST", "sync", {}, secret=PW)[0] == 401
+
+
+def test_run_with_session_calls_runner():
+    status, _h, body = handle(
+        "POST", "run", _authed(), secret=PW,
+        runner=lambda: [{"product_name": "x"}],
+    )
+    assert status == 200
+    assert json.loads(body) == {"ok": True, "count": 1, "rows": [{"product_name": "x"}]}
+
+
+def test_forged_cookie_cannot_run():
+    forged = {"Cookie": f"{COOKIE_NAME}=9999999999.deadbeef"}
+    assert handle("POST", "run", forged, secret=PW, runner=lambda: [])[0] == 401
+
+
+# ── login / logout ──────────────────────────────────────────────────────────
+
+
+def _no_delay(monkeypatch):
+    monkeypatch.setenv("LOGIN_FAIL_DELAY_S", "0")
+
+
+def test_login_wrong_password_no_cookie(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    status, headers, _ = handle(
+        "POST", "login", {}, b"password=wrong", secret=PW, data_dir=str(tmp_path)
+    )
+    assert status == 401
+    assert "Set-Cookie" not in headers
+
+
+def test_login_correct_password_sets_httponly_cookie(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    status, headers, _ = handle(
+        "POST", "login", {}, b"password=test-pin-1234", secret=PW, data_dir=str(tmp_path)
+    )
+    assert status == 302
+    cookie = headers.get("Set-Cookie", "")
+    assert COOKIE_NAME in cookie and "HttpOnly" in cookie and "SameSite=Lax" in cookie
+    # the issued cookie is valid
+    value = cookie.split(f"{COOKIE_NAME}=", 1)[1].split(";", 1)[0]
+    assert verify_session(PW, value)
+
+
+def test_logout_clears_cookie():
+    status, headers, _ = handle("POST", "logout", _authed(), secret=PW)
+    assert status == 302
+    assert "Max-Age=0" in headers.get("Set-Cookie", "")
+
+
+# ── brute-force protection (server-side, GLOBAL counter — not per-IP) ──────
+
+
+def _login(pw: str, data_dir, headers=None):
+    body = f"password={pw}".encode()
+    return handle("POST", "login", headers or {}, body, secret=PW, data_dir=str(data_dir))
+
+
+def test_five_failures_lock_login_and_correct_pin_also_refused(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    monkeypatch.setenv("LOGIN_MAX_ATTEMPTS", "5")
+    monkeypatch.setenv("LOGIN_LOCKOUT_MINUTES", "15")
+    for i in range(4):
+        assert _login(f"wrong-{i}", tmp_path)[0] == 401
+    status, headers, body = _login("wrong-5", tmp_path)
+    assert status == 429
+    assert "Retry-After" in headers and "15 minute" in body
+    # even the CORRECT PIN is refused while locked — no bypass
+    assert _login(PW, tmp_path)[0] == 429
+
+
+def test_lockout_counter_is_global_not_per_ip_or_header(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    monkeypatch.setenv("LOGIN_MAX_ATTEMPTS", "5")
+    for i in range(4):
+        assert (
+            _login(f"wrong-{i}", tmp_path, headers={"X-Forwarded-For": f"10.0.0.{i}"})[0]
+            == 401
+        )
+    # rotating IP / spoofed headers does NOT reset the counter
+    status, _, _ = _login("wrong-5", tmp_path, headers={"X-Forwarded-For": "203.0.113.7"})
+    assert status == 429
+
+
+def test_lockout_expires_and_success_resets_counter(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    monkeypatch.setenv("LOGIN_MAX_ATTEMPTS", "5")
+    monkeypatch.setenv("LOGIN_LOCKOUT_MINUTES", "15")
+    for i in range(5):
+        _login(f"wrong-{i}", tmp_path)
+    st_path = tmp_path / "login_state.json"
+    st = json.loads(st_path.read_text())
+    st["locked_until"] = time.time() - 1  # simulate the window passing
+    st_path.write_text(json.dumps(st))
+    status, _, _ = _login(PW, tmp_path)
+    assert status == 302
+    st = json.loads(st_path.read_text())
+    assert st["fails"] == 0 and st["locked_until"] == 0.0
+
+
+def test_success_resets_failed_attempt_counter(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    monkeypatch.setenv("LOGIN_MAX_ATTEMPTS", "5")
+    for _ in range(2):
+        assert _login("wrong", tmp_path)[0] == 401
+    assert _login(PW, tmp_path)[0] == 302
+    # counter was reset: two more failures are 401s, not a lockout
+    for _ in range(2):
+        assert _login("wrong", tmp_path)[0] == 401
+
+
+def test_failed_attempt_delay_is_enforced_server_side(tmp_path, monkeypatch):
+    slept: list = []
+    monkeypatch.setenv("LOGIN_FAIL_DELAY_S", "2.5")
+    monkeypatch.setattr(time, "sleep", lambda s: slept.append(s))
+    assert _login("wrong", tmp_path)[0] == 401
+    assert slept == [2.5]
+    # a successful login never pays the delay
+    slept.clear()
+    assert _login(PW, tmp_path)[0] == 302
+    assert slept == []
+
+
+# ── session lifetime (SESSION_TTL_DAYS, default 7 days) ─────────────────────
+
+
+def test_session_ttl_defaults_to_seven_days(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    monkeypatch.delenv("SESSION_TTL_DAYS", raising=False)
+    status, headers, _ = handle(
+        "POST", "login", {}, b"password=test-pin-1234", secret=PW, data_dir=str(tmp_path)
+    )
+    assert status == 302
+    assert "Max-Age=604800" in headers.get("Set-Cookie", "")
+
+
+def test_session_ttl_env_configurable(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    monkeypatch.setenv("SESSION_TTL_DAYS", "0.5")  # 12 hours
+    status, headers, _ = handle(
+        "POST", "login", {}, b"password=test-pin-1234", secret=PW, data_dir=str(tmp_path)
+    )
+    assert status == 302
+    assert "Max-Age=43200" in headers.get("Set-Cookie", "")
+
+
+# ── secrets must never surface in responses or logs ────────────────────────
+
+
+def test_error_response_redacts_secrets(monkeypatch, tmp_path):
+    monkeypatch.setenv("APIFY_TOKEN", "secret-apify-token-123")
+    monkeypatch.setenv("AUTODS_WEBHOOK_URL", "https://hooks.example.com/s3cr3tpath")
+
+    def _boom():
+        raise RuntimeError(
+            "apify failed for secret-apify-token-123 at "
+            "https://hooks.example.com/s3cr3tpath and /s3cr3tpath"
+        )
+
+    status, _h, body = handle(
+        "POST", "run", _authed(), secret=PW, runner=_boom, data_dir=str(tmp_path)
+    )
+    assert status == 500
+    assert "secret-apify-token-123" not in body
+    assert "s3cr3tpath" not in body  # both the full URL and the split path form
+    assert "[redacted]" in body and "apify failed" in body  # diagnostics survive
+
+
+def test_sync_error_response_redacts_secrets(monkeypatch, tmp_path):
+    monkeypatch.setenv("SHOPIFY_ADMIN_TOKEN", "shpat_9f8e7d6c5b4a3210")
+
+    def _boom():
+        raise RuntimeError("shopify rejected shpat_9f8e7d6c5b4a3210")
+
+    status, _h, body = handle(
+        "POST", "sync", _authed(), secret=PW, syncer=_boom, data_dir=str(tmp_path)
+    )
+    assert status == 500
+    assert "shpat_9f8e7d6c5b4a3210" not in body
+    assert "[redacted]" in body
+
+
+def test_success_bodies_redact_secrets_embedded_in_fields(monkeypatch, tmp_path):
+    monkeypatch.setenv("APIFY_TOKEN", "secret-apify-token-123")
+    status, _h, body = handle(
+        "POST", "run", _authed(), secret=PW,
+        runner=lambda: [{"product_name": "x", "note": "hit secret-apify-token-123"}],
+        data_dir=str(tmp_path),
+    )
+    assert status == 200
+    assert "secret-apify-token-123" not in body

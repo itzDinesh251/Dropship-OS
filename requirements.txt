@@ -1,0 +1,14 @@
+# TrendScout — pure-Python pipeline
+# Stage 1/3: Apify actors (official SDK) + marketplace REST adapters
+apify-client>=1.7
+requests>=2.31
+# Stage 2: perceptual thumbnail hashing
+Pillow>=10.0
+# Stage 4: Google Sheet review table
+gspread>=6.0
+google-auth>=2.29
+# trend_discovery package (standalone discovery library)
+aiohttp>=3.9
+aiofiles>=23.2
+praw>=7.7
+pytest>=8.0
