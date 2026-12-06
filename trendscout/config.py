@@ -40,9 +40,14 @@ class Config:
     spocket_api_key: str | None = field(default_factory=lambda: _env("SPOCKET_API_KEY"))
     zendrop_api_key: str | None = field(default_factory=lambda: _env("ZENDROP_API_KEY"))
 
-    # Stage 4 — review sheet (Google Sheets via service account)
+    # Stage 4 — review sheet (Google Sheets via service account). On Vercel,
+    # prefer GOOGLE_SERVICE_ACCOUNT_JSON (the key JSON as an env var string)
+    # since there is no persistent filesystem to hold the key file.
     google_service_account_file: str | None = field(
         default_factory=lambda: _env("GOOGLE_SERVICE_ACCOUNT_FILE")
+    )
+    google_service_account_json: str | None = field(
+        default_factory=lambda: _env("GOOGLE_SERVICE_ACCOUNT_JSON")
     )
     google_sheet_id: str | None = field(default_factory=lambda: _env("GOOGLE_SHEET_ID"))
     review_worksheet: str = field(default_factory=lambda: _env("REVIEW_WORKSHEET", "Review_Queue"))
@@ -62,8 +67,13 @@ class Config:
     top_n_per_week: int = field(default_factory=lambda: int(_env("TOP_N_PER_WEEK", "20")))
     top_n_suppliers: int = 3
 
-    # Local state (baselines + demo run counter + CSV fallback)
-    data_dir: str = field(default_factory=lambda: _env("DATA_DIR", "data"))
+    # Local state (baselines + demo run counter + CSV fallback). On Vercel
+    # only /tmp is writable, so the default moves there automatically.
+    data_dir: str = field(
+        default_factory=lambda: _env(
+            "DATA_DIR", "/tmp/trendscout-data" if os.environ.get("VERCEL") else "data"
+        )
+    )
 
 
 def get_config() -> Config:

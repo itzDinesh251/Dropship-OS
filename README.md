@@ -123,6 +123,35 @@ supplier link, keystone retail on the USD cost) via
 Shopify Admin API → AutoDS webhook → DSers webhook → demo record,
 and the result is written to `Import_Status`.
 
+## Deploy to Vercel (mobile monitoring)
+
+The repo deploys as a Python serverless app (see `vercel.json`, `api/*.py`).
+The dashboard is **server-rendered behind a password**: nothing — no data, no
+"Run Research" button — is visible before signing in, and every action
+endpoint re-checks the session server-side (401 without it), so an
+unauthenticated visitor cannot consume Apify/Shopify credits.
+
+1. Vercel → Project **trendscout** → Settings → **Environment Variables** →
+   add the variables below (Production + Preview) and **Save**. Values are
+   entered only in the Vercel dashboard — never in chat or in code.
+2. **`APP_PASSWORD` is required** — until it is set, the deployment serves a
+   "setup required" page and refuses to run (fail-closed).
+3. Open `https://trendscout-axionis.vercel.app` on your phone → enter the
+   password → tap **▶ Run Research**.
+
+Secrets are read via `os.environ` in `trendscout/config.py` only; there are
+no client-exposed prefixes (`NEXT_PUBLIC_` etc.), and the page's small script
+only calls same-origin endpoints. `.env*` is gitignored; `.env.example` holds
+placeholders only.
+
+**Access restriction (Hobby plan):** Vercel's *Password Protection* is a Pro
+feature, so this project uses an **app-level password gate** enforced
+server-side (`trendscout/web.py`, tests in `tests/test_web.py`). Vercel's own
+"Vercel Authentication" (SSO) can stay enabled as a second wall; if it
+interferes with phone access, set Project → Settings → Security →
+Deployment Protection → **Only Preview Deployments** and rely on the app
+password for production.
+
 ## Tests
 
 ```bash

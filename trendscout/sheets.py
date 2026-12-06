@@ -8,6 +8,7 @@ canonical_key and must preserve the user's approval decisions across re-runs.
 from __future__ import annotations
 
 import csv
+import json
 import os
 
 COLUMNS = [
@@ -52,12 +53,19 @@ class CsvReviewWriter:
 
 
 class GoogleSheetWriter:
-    """Google Sheet review table via gspread + a service account."""
+    """Google Sheet review table via gspread + a service account.
 
-    def __init__(self, sheet_id: str, worksheet: str, credentials_file: str):
+    Credentials come from a key file (local) or the key JSON as an env-var
+    string (Vercel) — whichever is configured.
+    """
+
+    def __init__(self, sheet_id: str, worksheet: str, credentials_file: str | None = None, credentials_json: str | None = None):
         import gspread
 
-        gc = gspread.service_account(filename=credentials_file)
+        if credentials_json:
+            gc = gspread.service_account_from_dict(json.loads(credentials_json))
+        else:
+            gc = gspread.service_account(filename=credentials_file)
         sh = gc.open_by_key(sheet_id)
         try:
             self.ws = sh.worksheet(worksheet)
@@ -85,6 +93,13 @@ def _cell(v) -> str:
 
 
 def build_writer(cfg, dry_run: bool = False):
-    if not dry_run and cfg.google_sheet_id and cfg.google_service_account_file:
-        return GoogleSheetWriter(cfg.google_sheet_id, cfg.review_worksheet, cfg.google_service_account_file)
+    creds_json = cfg.google_service_account_json
+    creds_file = cfg.google_service_account_file
+    if not dry_run and cfg.google_sheet_id and (creds_json or creds_file):
+        return GoogleSheetWriter(
+            cfg.google_sheet_id,
+            cfg.review_worksheet,
+            credentials_file=creds_file,
+            credentials_json=creds_json,
+        )
     return CsvReviewWriter(os.path.join(cfg.data_dir, "review_queue.csv"))
