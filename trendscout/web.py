@@ -148,17 +148,36 @@ _STYLE = (
     ".pf{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start}"
     ".sup{padding:5px 0;border-top:1px solid #232833;font-size:.85rem}"
     ".acts{margin-top:10px}button.ok{background:#15803d}button.bad{background:#b91c1c}"
+    "button.disc{background:#6d28d9}"
+    ".flash{background:#7f1d1d;color:#fecaca;padding:12px 16px;border-radius:10px;"
+    "margin:10px 0;font-size:.95rem}"
 )
 
 # Deliberately minimal JS: it only POSTs to same-origin endpoints that
 # enforce the session server-side. No secrets, no tokens, no credentials.
 _SCRIPT = (
-    "async function post(u){const r=await fetch(u,{method:'POST'});"
-    "if(r.status===401){location.href='/';return}location.reload()}"
+    "function flash(m){const d=document.createElement('div');d.className='flash';"
+    "d.textContent=m;document.body.prepend(d);setTimeout(()=>d.remove(),15000)}"
+    "async function post(u,btn){if(btn){btn.disabled=true;btn.dataset.t=btn.textContent;"
+    "btn.textContent='⏳ Running…'}const r=await fetch(u,{method:'POST'});"
+    "if(r.status===401){location.href='/';return}"
+    "if(btn){btn.disabled=false;btn.textContent=btn.dataset.t}"
+    "if(!r.ok){let m='Request failed (HTTP '+r.status+')';"
+    "try{const j=await r.json();if(j&&(j.error||j.detail)){m=j.error||j.detail}}catch(e){}"
+    "flash(m);return}location.reload()}"
     "async function decide(k,d){const r=await fetch('/api/decide',{method:'POST',"
     "headers:{'Content-Type':'application/x-www-form-urlencoded'},"
     "body:'key='+encodeURIComponent(k)+'&decision='+encodeURIComponent(d)});"
-    "if(r.status===401){location.href='/';return}location.reload()}"
+    "if(r.status===401){location.href='/';return}"
+    "if(!r.ok){flash('Decision failed (HTTP '+r.status+')');return}location.reload()}"
+    "async function discTest(btn){if(btn){btn.disabled=true;"
+    "btn.textContent='⏳ Running discovery test… (live mode: 1–2 min)'}"
+    "const r=await fetch('/api/disc_test',{method:'POST'});"
+    "if(r.status===401){location.href='/';return}"
+    "if(!r.ok){if(btn){btn.disabled=false;btn.textContent='🧪 Discovery-only test'}"
+    "let m='Discovery test failed (HTTP '+r.status+')';"
+    "try{const j=await r.json();if(j&&j.error){m=j.error}}catch(e){}flash(m);return}"
+    "location.reload()}"
 )
 
 
@@ -442,7 +461,86 @@ def _review_cards(rows: list) -> str:
     )
 
 
-def dashboard_html(rows: list, notice: str | None = None, meta: dict | None = None) -> str:
+def _fmt_n(x) -> str:
+    try:
+        n = float(x or 0)
+    except (TypeError, ValueError):
+        return "0"
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M"
+    if n >= 1_000:
+        return f"{n / 1_000:.1f}K"
+    return str(int(n))
+
+
+def _save_disc_test(data_dir: str, payload: dict) -> None:
+    os.makedirs(data_dir, exist_ok=True)
+    with open(os.path.join(data_dir, "disc_test.json"), "w") as f:
+        json.dump(payload, f)
+
+
+def _load_disc_test(data_dir: str) -> dict:
+    try:
+        with open(os.path.join(data_dir, "disc_test.json")) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _disc_test_html(state: dict) -> str:
+    """Labeled Discovery-only test panel: candidates with platform, original-post
+    link, engagement evidence, score breakdown, and LIVE/DEMO status."""
+    if not state:
+        return ""
+    esc = html.escape
+    mode = state.get("mode", "?")
+    chip = (
+        "<span class='chip ok'>LIVE</span>"
+        if mode == "LIVE"
+        else "<span class='chip warn'>DEMO</span>"
+    )
+    rows_html = []
+    for c in state.get("candidates") or []:
+        links = c.get("content_links") or []
+        link_html = []
+        for i, l in enumerate(links):
+            url = esc(str(l.get("url", "")))
+            label = "&#9654; original post" if i == 0 else f"{esc(str(l.get('platform', '')))} post"
+            link_html.append(f"<a href='{url}' target=_blank rel=noopener>{label}</a>")
+        m = c.get("engagement_metrics") or {}
+        s = c.get("scores") or {}
+        plats = " ".join(
+            f"<span class=chip>{esc(str(p))}</span>" for p in (c.get("platforms") or [])
+        )
+        rows_html.append(
+            "<div class=card>"
+            f"<h2>{esc(str(c.get('product_name', '')))}</h2>"
+            f"<div>{plats} <span class=muted>{esc(str(c.get('keyword', '')))}</span></div>"
+            f"<div class=muted>score <b>{esc(str(s.get('total', '')))}</b>"
+            f" · engagement growth {esc(str(s.get('engagement_growth_rate', '')))}"
+            f" · cross-platform mentions {esc(str(s.get('cross_platform_mentions', '')))}"
+            f" · Google Trends momentum {esc(str(s.get('google_trends_momentum', '')))}</div>"
+            f"<div class=muted>engagement: &#128065; {esc(_fmt_n(m.get('views')))} views"
+            f" · &#10084; {esc(_fmt_n(m.get('likes')))} likes"
+            f" · &#128172; {esc(_fmt_n(m.get('comments')))} comments"
+            f" · &#8599; {esc(_fmt_n(m.get('shares')))} shares"
+            f" · &#128722; {esc(_fmt_n(m.get('sold_count')))} sold</div>"
+            f"<p>Links: {' · '.join(link_html) if link_html else '<span class=muted>none</span>'}</p>"
+            "</div>"
+        )
+    return (
+        "<div class=card><h2>&#129514; Discovery-only test results "
+        f"{chip}<span class=muted> · finished {esc(str(state.get('finished_at', '')))}"
+        f" · {esc(str(state.get('count', 0)))} candidates</span></h2>"
+        "<p class=muted><b>Test path</b> — discovery + scoring only: no supplier sourcing, "
+        "no review-store writes, no import/sync. Use it to judge discovery quality; the "
+        "normal Run Research button above is unchanged.</p>"
+        + ("".join(rows_html) or "<p class=muted>No candidates returned.</p>")
+        + "</div>"
+    )
+
+
+def dashboard_html(rows: list, notice: str | None = None, meta: dict | None = None, disc: dict | None = None) -> str:
     rows = rows or []
     meta = meta or {}
     mode_chip = (
@@ -454,8 +552,9 @@ def dashboard_html(rows: list, notice: str | None = None, meta: dict | None = No
     body = (
         "<h1>TrendScout <span class=muted>research console</span></h1>"
         f"<p>{mode_chip} "
-        "<button onclick=\"post('/api/run')\">&#9654; Run Research</button>"
-        "<button class=warn onclick=\"post('/api/sync')\">&#10004; Sync approvals</button>"
+        "<button onclick=\"post('/api/run',this)\">&#9654; Run Research</button>"
+        "<button class=warn onclick=\"post('/api/sync',this)\">&#10004; Sync approvals</button>"
+        "<button class=disc onclick=\"discTest(this)\">&#129514; Discovery-only test</button>"
         "<button class=sec onclick=\"post('/api/logout')\">Log out</button></p>"
         f"{note}"
         f"<div class=stats>{_stats_cards(rows, meta)}</div>"
@@ -469,6 +568,7 @@ def dashboard_html(rows: list, notice: str | None = None, meta: dict | None = No
         "<table><tr><th>Group</th><th>Variable</th><th>Status</th></tr>"
         + _env_rows_html()
         + "</table></div>"
+        + _disc_test_html(disc or {})
         + "<h2>&#128203; Review queue</h2>"
         + _review_cards(rows)
     )
@@ -488,6 +588,13 @@ def _default_runner() -> list:
     _target, rows = run_pipeline(cfg, writer=writer)
     _save_state(cfg, rows)
     return rows
+
+
+def _default_disc_test_runner() -> list:
+    from .config import get_config
+    from .pipeline import run_discovery_test
+
+    return run_discovery_test(get_config())
 
 
 def _default_syncer() -> list:
@@ -645,6 +752,7 @@ def handle(
     state_reader=None,
     data_dir: str | None = None,
     sheet_decider=None,
+    disc_runner=None,
 ) -> tuple[int, dict, str]:
     secret = os.environ.get("APP_PASSWORD", "") if secret is None else (secret or "")
 
@@ -719,7 +827,13 @@ def handle(
                 meta = {}
             if not meta and rows:
                 meta = _derive_meta(rows)  # recovered after an instance wipe
-            return 200, _html_headers(), dashboard_html(rows, meta=meta)
+            disc: dict = {}
+            try:
+                if data_dir is not None:
+                    disc = _load_disc_test(data_dir)
+            except Exception:
+                disc = {}
+            return 200, _html_headers(), dashboard_html(rows, meta=meta, disc=disc)
         return 200, _html_headers(), login_html()
 
     # ── every action endpoint requires a valid session (server-side gate) ──
@@ -781,6 +895,33 @@ def handle(
             body = json.dumps({"ok": True, "count": len(rows), "rows": rows})
             return 200, _json_headers(), redact_secrets(body)
         except Exception as err:  # surfaced to the authenticated user only
+            return _safe_500(err)
+
+    if route == "disc_test" and method == "POST":
+        # Discovery-only TEST path: stage 1 + stage 2 only. Never touches
+        # supplier sourcing, review-store writes, or import/sync.
+        try:
+            candidates = (disc_runner or _default_disc_test_runner)()
+            if data_dir is None:
+                from .config import get_config
+
+                data_dir = get_config().data_dir
+            mode = "LIVE" if os.environ.get("APIFY_TOKEN") else "DEMO"
+            payload = {
+                "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "mode": mode,
+                "count": len(candidates),
+                "candidates": candidates,
+            }
+            try:
+                _save_disc_test(data_dir, payload)
+            except Exception:
+                pass  # panel state is display-only; never fail the test over it
+            body = json.dumps(
+                {"ok": True, "count": len(candidates), "mode": mode, "candidates": candidates}
+            )
+            return 200, _json_headers(), redact_secrets(body)
+        except Exception as err:
             return _safe_500(err)
 
     if route == "state" and method == "GET":
