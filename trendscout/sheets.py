@@ -116,6 +116,25 @@ def _cell(v) -> str:
     return str(v)
 
 
+def apply_decision(writer, canonical_key: str, decision: str) -> str:
+    """Mirror an on-page Approve/Reject decision into the review table.
+
+    Reads the current rows, flips ONLY the matching row's Approve/Reject
+    column (everything else — Import_Status included — is preserved), and
+    writes the table back. Returns a short status for the UI.
+    """
+    rows = writer.read_rows()
+    hit = False
+    for r in rows:
+        if str(r.get("canonical_key", "")) == canonical_key:
+            r["Approve/Reject"] = decision
+            hit = True
+    if not hit:
+        return "row not found in review table"
+    writer.write_rows(rows)
+    return "synced to review table"
+
+
 def build_writer(cfg, dry_run: bool = False):
     creds_json = cfg.google_service_account_json
     creds_file = cfg.google_service_account_file
