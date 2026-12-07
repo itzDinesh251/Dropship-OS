@@ -105,9 +105,16 @@ empty and retries next run.
 
 ## Stage 4 — Review sheet (the review dashboard)
 
-Output goes to a **Google Sheet** (`GOOGLE_SHEET_ID` + service account;
-worksheet `Review_Queue`) — or locally to `data/review_queue.csv` with
-`--dry-run` / no credentials. One row per candidate:
+**Storage tiers (priority order): Supabase → Google Sheets → CSV.** With
+`SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` set, the review table lives in
+Supabase Postgres (durable across sessions, redeploys and cold starts) and
+the dashboard auto-recovers rows after any instance wipe. Google Sheets
+(`GOOGLE_SHEET_ID` + service account; worksheet `Review_Queue`) remains an
+optional export tier; locally to `data/review_queue.csv` with
+the same columns (the Vercel fallback `/tmp/...` is instance-local scratch:
+configure the Sheet for durable runs + decisions; the dashboard recovers
+rows from the Sheet automatically after any instance wipe). The local
+fallback is for `--dry-run` / no-credentials runs. One row per candidate:
 
 - clickable `content_url` + `proof_links` (proof of demand in context),
 - score + sub-scores, platforms,

@@ -136,6 +136,10 @@ def apply_decision(writer, canonical_key: str, decision: str) -> str:
 
 
 def build_writer(cfg, dry_run: bool = False):
+    if not dry_run and cfg.supabase_url and cfg.supabase_service_role_key:
+        from .supabase_store import SupabaseReviewWriter
+
+        return SupabaseReviewWriter(cfg.supabase_url, cfg.supabase_service_role_key)
     creds_json = cfg.google_service_account_json
     creds_file = cfg.google_service_account_file
     if not dry_run and cfg.google_sheet_id and (creds_json or creds_file):

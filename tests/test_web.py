@@ -433,3 +433,53 @@ def test_review_cards_show_decision_buttons_with_key(tmp_path, monkeypatch):
     assert status == 200
     assert 'data-key="widget-x"' in body
     assert "Approve" in body and "Reject" in body and "Reset" in body
+
+
+# ── durability: view + decisions survive instance wipes via the review table ─
+
+
+def test_page_recovers_rows_from_review_table_after_instance_wipe(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    from trendscout.sheets import CsvReviewWriter
+
+    row = _sample_row()
+    row["canonical_key"] = "widget-x"
+    CsvReviewWriter(str(tmp_path / "review_queue.csv")).write_rows([row])
+    assert not (tmp_path / "web_state.json").exists()  # fresh instance: local state gone
+    status, _h, body = handle("GET", "page", _authed(), secret=PW, data_dir=str(tmp_path))
+    assert status == 200
+    assert "Widget X" in body and 'data-key="widget-x"' in body
+    assert "Pipeline activity" in body  # meta synthesized from recovered rows
+
+
+def test_decide_recovers_from_review_table_after_instance_wipe(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    from trendscout.sheets import CsvReviewWriter
+
+    row = _sample_row()
+    row["canonical_key"] = "widget-x"
+    CsvReviewWriter(str(tmp_path / "review_queue.csv")).write_rows([row])
+    called: list = []
+    status, _h, body = handle(
+        "POST", "decide", _authed(), b"key=widget-x&decision=approved", secret=PW,
+        data_dir=str(tmp_path), sheet_decider=lambda k, d: called.append((k, d)) or "synced",
+    )
+    assert status == 200 and json.loads(body)["decision"] == "Approved"
+    assert called == [("widget-x", "Approved")]
+    rows = json.loads((tmp_path / "web_state.json").read_text())
+    assert rows[0]["Approve/Reject"] == "Approved"
+
+
+def test_page_prefers_local_state_over_review_table(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    from trendscout.sheets import CsvReviewWriter
+
+    CsvReviewWriter(str(tmp_path / "review_queue.csv")).write_rows(
+        [{"canonical_key": "old", "product_name": "Old Row"}]
+    )
+    (tmp_path / "web_state.json").write_text(
+        json.dumps([{"canonical_key": "new", "product_name": "Fresh Row"}])
+    )
+    status, _h, body = handle("GET", "page", _authed(), secret=PW, data_dir=str(tmp_path))
+    assert status == 200
+    assert "Fresh Row" in body and "Old Row" not in body
