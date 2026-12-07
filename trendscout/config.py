@@ -40,6 +40,13 @@ class Config:
     spocket_api_key: str | None = field(default_factory=lambda: _env("SPOCKET_API_KEY"))
     zendrop_api_key: str | None = field(default_factory=lambda: _env("ZENDROP_API_KEY"))
 
+    # Persistent review store — Supabase (Postgres via PostgREST). Preferred
+    # when both vars are set; then Google Sheets; then the local CSV fallback.
+    supabase_url: str | None = field(default_factory=lambda: _env("SUPABASE_URL"))
+    supabase_service_role_key: str | None = field(
+        default_factory=lambda: _env("SUPABASE_SERVICE_ROLE_KEY")
+    )
+
     # Stage 4 — review sheet (Google Sheets via service account). On Vercel,
     # prefer GOOGLE_SERVICE_ACCOUNT_JSON (the key JSON as an env var string)
     # since there is no persistent filesystem to hold the key file.

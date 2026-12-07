@@ -497,10 +497,52 @@ def _default_syncer() -> list:
     return sync_approvals(get_config())
 
 
-def _default_state_reader() -> list:
+def _derive_meta(rows: list) -> dict:
+    from urllib.parse import urlparse
+
+    plats: dict = {}
+    doms: dict = {}
+    for r in rows:
+        for p in str(r.get("platforms", "")).replace("|", " ").replace(",", " ").split():
+            plats[p.lower()] = plats.get(p.lower(), 0) + 1
+        for n in (1, 2, 3):
+            netloc = urlparse(str(r.get(f"supplier_{n}_link", "") or "")).netloc.lower()
+            if netloc:
+                netloc = netloc.replace("www.", "")
+                doms[netloc] = doms.get(netloc, 0) + 1
+    return {"count": len(rows), "platforms": plats, "supplier_domains": doms}
+
+
+def _recover_rows(data_dir: str) -> list:
+    """Rebuild the on-page view from the review table after an instance wipe.
+
+    Instance-local /tmp state dies on redeploy, cold start, or when a request
+    lands on a different instance. The Google Sheet (when configured) or the
+    local CSV holds the same rows — decisions included — so the dashboard can
+    come back from there instead of showing an empty page.
+    """
+    from .config import get_config
+    from .sheets import CsvReviewWriter, build_writer
+
+    cfg = get_config()
+    try:
+        if cfg.supabase_url and cfg.supabase_service_role_key:
+            from .supabase_store import SupabaseReviewWriter
+
+            return SupabaseReviewWriter(cfg.supabase_url, cfg.supabase_service_role_key).read_rows()
+        if cfg.google_sheet_id and (cfg.google_service_account_json or cfg.google_service_account_file):
+            return build_writer(cfg).read_rows()
+        return CsvReviewWriter(os.path.join(data_dir, "review_queue.csv")).read_rows()
+    except Exception:
+        return []
+
+
+def _default_state_reader(data_dir: str | None = None) -> list:
     from .config import get_config
 
-    return _load_state(get_config())
+    data_dir = data_dir or get_config().data_dir
+    rows = _load_state_dir(data_dir)
+    return rows or _recover_rows(data_dir)
 
 
 def _save_state(cfg, rows: list) -> None:
@@ -535,29 +577,11 @@ def _default_sheet_decider(key: str, decision: str) -> str:
 
 
 def _save_meta(data_dir: str, rows: list) -> None:
-    from urllib.parse import urlparse
-
-    plats: dict = {}
-    doms: dict = {}
-    for r in rows:
-        for p in str(r.get("platforms", "")).replace("|", " ").replace(",", " ").split():
-            plats[p.lower()] = plats.get(p.lower(), 0) + 1
-        for n in (1, 2, 3):
-            netloc = urlparse(str(r.get(f"supplier_{n}_link", "") or "")).netloc.lower()
-            if netloc:
-                netloc = netloc.replace("www.", "")
-                doms[netloc] = doms.get(netloc, 0) + 1
+    meta = _derive_meta(rows)
+    meta["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
     os.makedirs(data_dir, exist_ok=True)
     with open(os.path.join(data_dir, "run_meta.json"), "w") as f:
-        json.dump(
-            {
-                "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "count": len(rows),
-                "platforms": plats,
-                "supplier_domains": doms,
-            },
-            f,
-        )
+        json.dump(meta, f)
 
 
 def _load_meta(data_dir: str) -> dict:
@@ -680,7 +704,10 @@ def handle(
 
     if route == "page" and method == "GET":
         if check_auth(headers, secret):
-            rows = (state_reader or _default_state_reader)()
+            if state_reader is not None:
+                rows = state_reader()
+            else:
+                rows = _default_state_reader(data_dir)
             meta: dict = {}
             try:
                 if data_dir is None:
@@ -690,6 +717,8 @@ def handle(
                 meta = _load_meta(data_dir)
             except Exception:
                 meta = {}
+            if not meta and rows:
+                meta = _derive_meta(rows)  # recovered after an instance wipe
             return 200, _html_headers(), dashboard_html(rows, meta=meta)
         return 200, _html_headers(), login_html()
 
@@ -709,13 +738,21 @@ def handle(
             from .config import get_config
 
             data_dir = get_config().data_dir
-        rows = _load_state_dir(data_dir)
         pretty = {"approved": "Approved", "rejected": "Rejected", "pending": "Pending"}[decision]
-        hit = False
-        for r in rows:
-            if str(r.get("canonical_key", "")) == key:
-                r["Approve/Reject"] = pretty
-                hit = True
+        rows = _load_state_dir(data_dir)
+
+        def _flip(rs: list) -> bool:
+            got = False
+            for r in rs:
+                if str(r.get("canonical_key", "")) == key:
+                    r["Approve/Reject"] = pretty
+                    got = True
+            return got
+
+        hit = _flip(rows)
+        if not hit:
+            rows = _recover_rows(data_dir)  # fresh instance: pull from sheet/CSV
+            hit = _flip(rows)
         if not hit:
             return 404, _json_headers(), json.dumps({"ok": False, "error": "unknown row"})
         _save_state_dir(data_dir, rows)  # page reflects it immediately
