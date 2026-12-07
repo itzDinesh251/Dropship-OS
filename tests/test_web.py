@@ -286,3 +286,150 @@ def test_success_bodies_redact_secrets_embedded_in_fields(monkeypatch, tmp_path)
     )
     assert status == 200
     assert "secret-apify-token-123" not in body
+
+
+# ── full console: sources + env status + results on one page ───────────────
+
+
+def _sample_row():
+    return {
+        "product_name": "Widget X", "score": "0.72", "platforms": "tiktok | reddit",
+        "content_url": "https://www.tiktok.com/@a/video/1",
+        "proof_links": "tiktok: https://www.tiktok.com/@a/video/2",
+        "supplier_1_name": "StoreA", "supplier_1_link": "https://www.aliexpress.com/item/123.html",
+        "supplier_1_price": "35", "supplier_1_currency": "CNY", "supplier_1_price_usd": "4.87",
+        "supplier_1_moq": "1", "supplier_1_shipping": "10d", "supplier_1_rating": "4.8",
+        "supplier_1_sold": "1200", "Approve/Reject": "Pending", "Import_Status": "",
+        "engagement_growth_rate": "0.6", "cross_platform_mentions": "0.67",
+        "google_trends_momentum": "0", "date_scored": "2026-12-06", "keyword": "widget",
+        "thumbnail_image_url": "https://img.example/t.jpg",
+    }
+
+
+def test_dashboard_shows_full_console_panels(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    status, _h, body = handle(
+        "GET", "page", _authed(), secret=PW,
+        state_reader=lambda: [_sample_row()], data_dir=str(tmp_path),
+    )
+    assert status == 200
+    for needle in (
+        "Sources scanned", "Environment", "Review queue", "Items scanned",
+        "Pipeline activity", "Widget X", "tiktok.com/@a/video/1",
+        "tiktok.com/@a/video/2", "aliexpress.com/item/123.html",
+        "StoreA", "DEMO MODE",
+    ):
+        assert needle in body, needle
+
+
+def test_dashboard_never_shows_secret_values(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    monkeypatch.setenv("APIFY_TOKEN", "secret-apify-token-123")
+    monkeypatch.setenv("GOOGLE_SHEET_ID", "sheet-abc-123")
+    status, _h, body = handle(
+        "GET", "page", _authed(), secret=PW, state_reader=lambda: [], data_dir=str(tmp_path)
+    )
+    assert status == 200
+    assert "APIFY_TOKEN" in body and "value hidden" in body
+    assert "secret-apify-token-123" not in body
+    assert "LIVE MODE" in body
+    assert "sheet-abc-123" in body  # non-secret identifier may display
+
+
+def test_dashboard_empty_state_still_shows_full_console(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    status, _h, body = handle(
+        "GET", "page", _authed(), secret=PW, state_reader=lambda: [], data_dir=str(tmp_path)
+    )
+    assert status == 200
+    assert "Sources scanned" in body and "Environment" in body and "Run Research" in body
+    assert "No results yet" in body
+
+
+def test_run_writes_run_meta_for_activity_panel(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    handle(
+        "POST", "run", _authed(), secret=PW,
+        runner=lambda: [_sample_row()], data_dir=str(tmp_path),
+    )
+    meta = json.loads((tmp_path / "run_meta.json").read_text())
+    assert meta["count"] == 1
+    assert meta["platforms"].get("tiktok") == 1
+    assert "aliexpress.com" in meta["supplier_domains"]
+
+
+# ── on-page Approve/Reject: instant state update + sheet mirror ────────────
+
+
+def test_decide_requires_auth_and_never_touches_state(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    called: list = []
+    status, _h, _ = handle(
+        "POST", "decide", {}, b"key=k1&decision=approved", secret=PW,
+        data_dir=str(tmp_path), sheet_decider=lambda k, d: called.append((k, d)) or "synced",
+    )
+    assert status == 401
+    assert called == []
+    assert not (tmp_path / "web_state.json").exists()
+
+
+def test_decide_updates_state_instantly_and_syncs_sheet(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    (tmp_path / "web_state.json").write_text(
+        json.dumps([{"canonical_key": "k1", "product_name": "Widget X", "Approve/Reject": "Pending"}])
+    )
+    called: list = []
+    status, _h, body = handle(
+        "POST", "decide", _authed(), b"key=k1&decision=approved", secret=PW,
+        data_dir=str(tmp_path), sheet_decider=lambda k, d: called.append((k, d)) or "synced",
+    )
+    assert status == 200
+    resp = json.loads(body)
+    assert resp["ok"] and resp["decision"] == "Approved" and resp["sheet"] == "synced"
+    assert called == [("k1", "Approved")]
+    rows = json.loads((tmp_path / "web_state.json").read_text())
+    assert rows[0]["Approve/Reject"] == "Approved"
+    # the page reflects the decision immediately
+    status, _h, page = handle("GET", "page", _authed(), secret=PW, state_reader=lambda: rows, data_dir=str(tmp_path))
+    assert "Widget X" in page and "Approved" in page
+
+
+def test_decide_rejects_bad_decision_and_unknown_key(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    (tmp_path / "web_state.json").write_text(
+        json.dumps([{"canonical_key": "k1", "Approve/Reject": "Pending"}])
+    )
+    assert handle("POST", "decide", _authed(), b"key=k1&decision=evil", secret=PW, data_dir=str(tmp_path))[0] == 400
+    assert handle("POST", "decide", _authed(), b"key=zzz&decision=approved", secret=PW, data_dir=str(tmp_path))[0] == 404
+    rows = json.loads((tmp_path / "web_state.json").read_text())
+    assert rows[0]["Approve/Reject"] == "Pending"
+
+
+def test_decide_sheet_failure_never_loses_the_decision(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    (tmp_path / "web_state.json").write_text(
+        json.dumps([{"canonical_key": "k1", "Approve/Reject": "Pending"}])
+    )
+
+    def _boom(k, d):
+        raise RuntimeError("sheet down")
+
+    status, _h, body = handle(
+        "POST", "decide", _authed(), b"key=k1&decision=rejected", secret=PW,
+        data_dir=str(tmp_path), sheet_decider=_boom,
+    )
+    assert status == 200
+    resp = json.loads(body)
+    assert resp["decision"] == "Rejected" and resp["sheet"].startswith("error:")
+    rows = json.loads((tmp_path / "web_state.json").read_text())
+    assert rows[0]["Approve/Reject"] == "Rejected"
+
+
+def test_review_cards_show_decision_buttons_with_key(tmp_path, monkeypatch):
+    _no_delay(monkeypatch)
+    row = _sample_row()
+    row["canonical_key"] = "widget-x"
+    status, _h, body = handle("GET", "page", _authed(), secret=PW, state_reader=lambda: [row], data_dir=str(tmp_path))
+    assert status == 200
+    assert 'data-key="widget-x"' in body
+    assert "Approve" in body and "Reject" in body and "Reset" in body

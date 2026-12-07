@@ -132,12 +132,32 @@ _STYLE = (
     "th,td{text-align:left;padding:8px 6px;border-bottom:1px solid #262b33;vertical-align:top}"
     ".card{background:#161a21;border-radius:12px;padding:14px;margin:12px 0}"
     ".muted{color:#9aa3af;font-size:.85rem}a{color:#7dd3fc}"
+    ".stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:10px;margin:14px 0}"
+    ".stat{background:#161a21;border-radius:12px;padding:12px}"
+    ".stat .v{font-size:1.45rem;font-weight:700}.stat .l{font-size:.68rem;"
+    "text-transform:uppercase;letter-spacing:.05em;color:#9aa3af}"
+    ".chip{display:inline-block;padding:2px 9px;border-radius:999px;font-size:.73rem;"
+    "background:#262b33;margin:2px;white-space:nowrap}"
+    ".chip.ok{background:#14532d;color:#86efac}.chip.warn{background:#713f12;color:#fcd34d}"
+    ".chip.bad{background:#7f1d1d;color:#fca5a5}"
+    ".bar{height:8px;background:#262b33;border-radius:99px;overflow:hidden;max-width:170px;margin:6px 0}"
+    ".bar>i{display:block;height:100%;background:linear-gradient(90deg,#34d399,#a3e635)}"
+    ".dot{margin-right:4px}.dot.on{color:#4ade80}.dot.off{color:#6b7280}"
+    ".thumb{width:74px;height:74px;object-fit:cover;border-radius:10px;float:left;"
+    "margin:0 12px 8px 0;background:#262b33}"
+    ".pf{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start}"
+    ".sup{padding:5px 0;border-top:1px solid #232833;font-size:.85rem}"
+    ".acts{margin-top:10px}button.ok{background:#15803d}button.bad{background:#b91c1c}"
 )
 
 # Deliberately minimal JS: it only POSTs to same-origin endpoints that
 # enforce the session server-side. No secrets, no tokens, no credentials.
 _SCRIPT = (
     "async function post(u){const r=await fetch(u,{method:'POST'});"
+    "if(r.status===401){location.href='/';return}location.reload()}"
+    "async function decide(k,d){const r=await fetch('/api/decide',{method:'POST',"
+    "headers:{'Content-Type':'application/x-www-form-urlencoded'},"
+    "body:'key='+encodeURIComponent(k)+'&decision='+encodeURIComponent(d)});"
     "if(r.status===401){location.href='/';return}location.reload()}"
 )
 
@@ -178,54 +198,279 @@ def setup_html() -> str:
     return _page("TrendScout — setup required", body)
 
 
-def dashboard_html(rows: list, notice: str | None = None) -> str:
+# ── dashboard reports: env status, sources, stats (server-rendered) ────────
+
+_ENV_SPECS = [
+    ("Access", "APP_PASSWORD", "login PIN (also signs session cookies)"),
+    ("Discovery", "APIFY_TOKEN", "Apify API token — unset means demo mode"),
+    ("Discovery", "APIFY_TIKTOK_ACTOR", "TikTok actor id"),
+    ("Discovery", "APIFY_META_ADS_ACTOR", "Meta / Instagram actor id"),
+    ("Discovery", "APIFY_PINTEREST_ACTOR", "Pinterest actor id"),
+    ("Discovery", "APIFY_REDDIT_ACTOR", "Reddit actor id"),
+    ("Discovery", "APIFY_TRENDS_ACTOR", "Google Trends actor id"),
+    ("Discovery", "APIFY_AMAZON_ACTOR", "Amazon demand-signal actor id"),
+    ("Suppliers", "APIFY_ALIEXPRESS_REVERSE_ACTOR", "AliExpress reverse-image actor"),
+    ("Suppliers", "CJ_API_KEY", "CJdropshipping API key"),
+    ("Suppliers", "SPOCKET_API_KEY", "Spocket API key"),
+    ("Suppliers", "ZENDROP_API_KEY", "Zendrop API key"),
+    ("Sheet", "GOOGLE_SERVICE_ACCOUNT_JSON", "service-account key (JSON)"),
+    ("Sheet", "GOOGLE_SERVICE_ACCOUNT_FILE", "service-account key (file)"),
+    ("Sheet", "GOOGLE_SHEET_ID", "review spreadsheet id"),
+    ("Sheet", "REVIEW_WORKSHEET", "worksheet name"),
+    ("Import", "SHOPIFY_STORE_DOMAIN", "Shopify store domain"),
+    ("Import", "SHOPIFY_ADMIN_TOKEN", "Shopify Admin API token"),
+    ("Import", "AUTODS_WEBHOOK_URL", "AutoDS webhook"),
+    ("Import", "DSERS_WEBHOOK_URL", "DSers webhook"),
+    ("Tuning", "SCORE_THRESHOLD", "min score to enter review queue"),
+    ("Tuning", "TOP_N_PER_WEEK", "max rows per run"),
+    ("Tuning", "SESSION_TTL_DAYS", "session lifetime (days)"),
+    ("Tuning", "LOGIN_MAX_ATTEMPTS", "failed logins before lockout"),
+    ("Tuning", "LOGIN_LOCKOUT_MINUTES", "lockout duration (minutes)"),
+    ("Tuning", "LOGIN_FAIL_DELAY_S", "delay per failed login (seconds)"),
+]
+
+
+def _is_secret(name: str) -> bool:
+    from .redaction import _SENSITIVE_NAME_RE
+
+    return name == "APP_PASSWORD" or bool(_SENSITIVE_NAME_RE.search(name))
+
+
+def _env_rows_html() -> str:
+    out = []
+    for group, name, desc in _ENV_SPECS:
+        val = os.environ.get(name)
+        if not val:
+            shown = "<span class='dot off'>&#9675;</span> not set"
+        elif _is_secret(name):
+            shown = "<span class='dot on'>&#9679;</span> set &mdash; value hidden"
+        else:
+            shown = f"<span class='dot on'>&#9679;</span> {html.escape(str(val))}"
+        out.append(
+            f"<tr><td class=muted>{html.escape(group)}</td><td><b>{html.escape(name)}</b>"
+            f"<div class=muted>{html.escape(desc)}</div></td><td>{shown}</td></tr>"
+        )
+    return "".join(out)
+
+
+_SOURCE_SPECS = [
+    ("TikTok", "discovery", "Apify &middot; APIFY_TIKTOK_ACTOR", "APIFY_TIKTOK_ACTOR", ("tiktok",)),
+    ("Instagram / Meta", "discovery", "Apify &middot; APIFY_META_ADS_ACTOR", "APIFY_META_ADS_ACTOR", ("instagram", "meta")),
+    ("Pinterest", "discovery", "Apify &middot; APIFY_PINTEREST_ACTOR", "APIFY_PINTEREST_ACTOR", ("pinterest",)),
+    ("Reddit", "discovery", "Apify &middot; APIFY_REDDIT_ACTOR", "APIFY_REDDIT_ACTOR", ("reddit",)),
+    ("Google Trends", "discovery", "Apify &middot; APIFY_TRENDS_ACTOR", "APIFY_TRENDS_ACTOR", ("trends", "google")),
+    ("Amazon (demand)", "discovery", "Apify &middot; APIFY_AMAZON_ACTOR", "APIFY_AMAZON_ACTOR", ("amazon",)),
+    ("AliExpress", "sourcing", "reverse-image &middot; APIFY_ALIEXPRESS_REVERSE_ACTOR", "APIFY_ALIEXPRESS_REVERSE_ACTOR", ("aliexpress", "1688")),
+    ("CJdropshipping", "sourcing", "CJ API &middot; CJ_API_KEY", "CJ_API_KEY", ("cjdropshipping",)),
+    ("Spocket", "sourcing", "Spocket API &middot; SPOCKET_API_KEY", "SPOCKET_API_KEY", ("spocket",)),
+    ("Zendrop", "sourcing", "Zendrop API &middot; ZENDROP_API_KEY", "ZENDROP_API_KEY", ("zendrop",)),
+]
+
+
+def _sources_rows_html(rows: list) -> str:
+    from urllib.parse import urlparse
+
+    doms = []
+    for r in rows:
+        for n in (1, 2, 3):
+            netloc = urlparse(str(r.get(f"supplier_{n}_link", "") or "")).netloc.lower()
+            if netloc:
+                doms.append(netloc.replace("www.", ""))
+    out = []
+    for label, kind, tool, env_name, keys in _SOURCE_SPECS:
+        if kind == "discovery":
+            found = sum(1 for r in rows if any(k in str(r.get("platforms", "")).lower() for k in keys))
+        else:
+            found = sum(1 for d in doms if any(k in d for k in keys))
+        if os.environ.get(env_name):
+            state = "<span class='chip ok'>configured</span>"
+        elif "ACTOR" in env_name:
+            state = "<span class='chip ok'>default actor</span>"
+        else:
+            state = "<span class='chip'>not configured</span>"
+        out.append(
+            f"<tr><td><b>{html.escape(label)}</b><div class=muted>{html.escape(kind)}</div></td>"
+            f"<td class=muted>{tool}</td><td>{state}</td><td>{found} found</td></tr>"
+        )
+    return "".join(out)
+
+
+def _stats_cards(rows: list, meta: dict) -> str:
+    def fnum(x):
+        try:
+            return float(x or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    total = len(rows)
+    pending = sum(
+        1 for r in rows if str(r.get("Approve/Reject", "Pending")).strip().lower() in ("", "pending")
+    )
+    approved = sum(1 for r in rows if str(r.get("Approve/Reject", "")).strip().lower() == "approved")
+    rejected = total - pending - approved
+    avg = round(sum(fnum(r.get("score")) for r in rows) / total, 3) if total else 0.0
+    scanned = meta.get("count", total)
+    items = [
+        ("Items scanned", scanned),
+        ("Candidates", total),
+        ("Pending", pending),
+        ("Approved", approved),
+        ("Rejected", rejected),
+        ("Avg score", avg),
+    ]
+    return "".join(
+        f"<div class=stat><div class=l>{html.escape(str(l))}</div>"
+        f"<div class=v>{html.escape(str(v))}</div></div>"
+        for l, v in items
+    )
+
+
+def _activity_html(rows: list, meta: dict) -> str:
+    when = meta.get("finished_at") or "no runs recorded yet"
+    plats = meta.get("platforms") or {}
+    doms = meta.get("supplier_domains") or {}
+    plat_txt = ", ".join(f"{k} x{v}" for k, v in sorted(plats.items(), key=lambda kv: -kv[1])) or "—"
+    dom_txt = ", ".join(f"{k} x{v}" for k, v in sorted(doms.items(), key=lambda kv: -kv[1])) or "—"
+    mode_chip = (
+        "<span class='chip ok'>LIVE MODE</span>"
+        if os.environ.get("APIFY_TOKEN")
+        else "<span class='chip warn'>DEMO MODE — APIFY_TOKEN not set</span>"
+    )
+    return (
+        "<div class=card><h2>&#9889; Pipeline activity</h2><table>"
+        f"<tr><td>Last run</td><td>{html.escape(str(when))}</td></tr>"
+        f"<tr><td>Rows in last run</td><td>{html.escape(str(meta.get('count', len(rows))))}</td></tr>"
+        f"<tr><td>Platforms seen</td><td>{html.escape(plat_txt)}</td></tr>"
+        f"<tr><td>Supplier domains</td><td>{html.escape(dom_txt)}</td></tr>"
+        f"<tr><td>Mode</td><td>{mode_chip}</td></tr>"
+        "</table></div>"
+    )
+
+
+def _decision_acts(r: dict, status: str) -> str:
     esc = html.escape
-    note = f"<p class=muted>{esc(notice)}</p>" if notice else ""
+    key = esc(str(r.get("canonical_key", "")), quote=True)
+    cur = status.strip().lower()
+
+    def btn(decision: str, label: str, cls: str) -> str:
+        disabled = " disabled" if cur == decision else ""
+        return (
+            f"<button class='{cls}' data-key=\"{key}\" data-decision='{decision}'"
+            f" onclick=\"decide(this.dataset.key,this.dataset.decision)\"{disabled}>{label}</button>"
+        )
+
+    return (
+        "<div class=acts>"
+        + btn("approved", "&#9989; Approve", "ok")
+        + btn("rejected", "&#10060; Reject", "bad")
+        + btn("pending", "&#8634; Reset", "sec")
+        + "</div>"
+    )
+
+
+def _review_cards(rows: list) -> str:
+    esc = html.escape
     cards = []
     for r in rows:
+        score = r.get("score", "")
+        try:
+            pct = max(0, min(100, int(float(score) * 100)))
+        except (TypeError, ValueError):
+            pct = 0
+        status = str(r.get("Approve/Reject", "Pending") or "Pending").strip()
+        s_low = status.lower()
+        chip_cls = "ok" if s_low == "approved" else ("bad" if s_low == "rejected" else "warn")
+        plats = " ".join(
+            f"<span class=chip>{esc(p.strip())}</span>"
+            for p in str(r.get("platforms", "")).replace("|", ",").split(",")
+            if p.strip()
+        )
         proofs = []
+        main_url = str(r.get("content_url", "") or "").strip()
+        if main_url:
+            proofs.append(f"<a href='{esc(main_url)}' target=_blank rel=noopener>&#9654; source content</a>")
         for link in (r.get("proof_links") or "").split(" | "):
             link = link.strip()
             if not link:
                 continue
             label, _, url = link.partition(": ")
-            proofs.append(f"<a href='{esc(url)}' target=_blank rel=noopener>{esc(label)}</a>")
+            proofs.append(f"<a href='{esc(url or label)}' target=_blank rel=noopener>{esc(label)}</a>")
         sups = []
         for n in (1, 2, 3):
-            link = r.get(f"supplier_{n}_link", "")
+            link = str(r.get(f"supplier_{n}_link", "") or "")
             if not link:
                 continue
+            usd = r.get(f"supplier_{n}_price_usd", "")
             sups.append(
-                f"<div><a href='{esc(link)}' target=_blank rel=noopener>"
-                f"{esc(r.get(f'supplier_{n}_name', ''))}</a> — "
-                f"{esc(str(r.get(f'supplier_{n}_price', '')))} "
-                f"{esc(r.get(f'supplier_{n}_currency', ''))} "
-                f"(≈$ {esc(str(r.get(f'supplier_{n}_price_usd', '') or '?'))}) · "
-                f"MOQ {esc(str(r.get(f'supplier_{n}_moq', '')))} · "
-                f"{esc(r.get(f'supplier_{n}_shipping', ''))}</div>"
+                f"<div class=sup><b>#{n}</b> <a href='{esc(link)}' target=_blank rel=noopener>"
+                f"{esc(str(r.get(f'supplier_{n}_name', '') or 'supplier'))}</a> — "
+                f"{esc(str(r.get(f'supplier_{n}_price', '')))} {esc(str(r.get(f'supplier_{n}_currency', '')))}"
+                f" (≈ ${esc(str(usd if usd not in (None, '') else '?'))})"
+                f" &middot; MOQ {esc(str(r.get(f'supplier_{n}_moq', '')))}"
+                f" &middot; {esc(str(r.get(f'supplier_{n}_shipping', '')))}"
+                f" &middot; &#11088; {esc(str(r.get(f'supplier_{n}_rating', '')))}"
+                f" &middot; {esc(str(r.get(f'supplier_{n}_sold', '')))} sold</div>"
             )
-        cards.append(
+        thumb = str(r.get("thumbnail_image_url", "") or "").strip()
+        img = f"<img class=thumb src='{esc(thumb)}' alt='' loading=lazy>" if thumb.startswith("http") else ""
+        imp = r.get("Import_Status", "")
+        head = (
             "<div class=card>"
-            f"<h2>{esc(r.get('product_name', ''))} "
-            f"<span class=muted>score {esc(str(r.get('score', '')))}</span></h2>"
-            f"<div class=muted>{esc(r.get('platforms', ''))}</div>"
-            f"<p>Proof: {' · '.join(proofs) if proofs else '<span class=muted>none</span>'}</p>"
-            f"<div>{''.join(sups) if sups else '<span class=muted>no suppliers yet</span>'}</div>"
-            f"<p class=muted>{esc(r.get('Approve/Reject', ''))}"
-            f"{' · ' + esc(r.get('Import_Status', '')) if r.get('Import_Status') else ''}</p>"
-            "</div>"
+            f"{img}<div class=pf><div style='flex:1;min-width:220px'>"
+            f"<h2>{esc(str(r.get('product_name', '')))} <span class='chip {chip_cls}'>{esc(status)}</span></h2>"
+            f"<div class=bar><i style=width:{pct}%></i></div>"
+            f"<div class=muted>score {esc(str(score))} &middot; growth {esc(str(r.get('engagement_growth_rate', '')))}"
+            f" &middot; cross-platform {esc(str(r.get('cross_platform_mentions', '')))}"
+            f" &middot; trends {esc(str(r.get('google_trends_momentum', '')))}"
+            f" &middot; {esc(str(r.get('date_scored', '')))}</div>"
+            f"<div>{plats} <span class=muted>{esc(str(r.get('keyword', '')))}</span></div>"
+            "</div></div>"
         )
+        cards.append(
+            head
+            + f"<p>Proof: {' &middot; '.join(proofs) if proofs else '<span class=muted>none</span>'}</p>"
+            + f"<div>{''.join(sups) if sups else '<span class=muted>no suppliers attached</span>'}</div>"
+            + (f"<p class=muted>Import: {esc(str(imp))}</p>" if imp else "")
+            + _decision_acts(r, status)
+            + "</div>"
+        )
+    return (
+        "".join(cards)
+        if cards
+        else "<div class=card><p class=muted>No results yet — tap <b>Run Research</b>. "
+        "The panels above show sources and configuration in the meantime.</p></div>"
+    )
+
+
+def dashboard_html(rows: list, notice: str | None = None, meta: dict | None = None) -> str:
+    rows = rows or []
+    meta = meta or {}
+    mode_chip = (
+        "<span class='chip ok'>LIVE MODE</span>"
+        if os.environ.get("APIFY_TOKEN")
+        else "<span class='chip warn'>DEMO MODE — APIFY_TOKEN not set</span>"
+    )
+    note = f"<p class=muted>{html.escape(notice)}</p>" if notice else ""
     body = (
         "<h1>TrendScout <span class=muted>research console</span></h1>"
-        f"{note}"
-        "<p><button onclick=\"post('/api/run')\">▶ Run Research</button>"
-        "<button class=warn onclick=\"post('/api/sync')\">✔ Sync approvals</button>"
+        f"<p>{mode_chip} "
+        "<button onclick=\"post('/api/run')\">&#9654; Run Research</button>"
+        "<button class=warn onclick=\"post('/api/sync')\">&#10004; Sync approvals</button>"
         "<button class=sec onclick=\"post('/api/logout')\">Log out</button></p>"
-        + (
-            "".join(cards)
-            if cards
-            else "<div class=card><p class=muted>No results yet — tap <b>Run Research</b>.</p></div>"
-        )
+        f"{note}"
+        f"<div class=stats>{_stats_cards(rows, meta)}</div>"
+        + _activity_html(rows, meta)
+        + "<div class=card><h2>&#128752; Sources scanned</h2>"
+        "<table><tr><th>Source</th><th>Tool</th><th>Status</th><th>In results</th></tr>"
+        + _sources_rows_html(rows)
+        + "</table></div>"
+        + "<div class=card><h2>&#9881;&#65039; Environment &amp; configuration</h2>"
+        "<p class=muted>Secret values are never displayed here — only whether they are set.</p>"
+        "<table><tr><th>Group</th><th>Variable</th><th>Status</th></tr>"
+        + _env_rows_html()
+        + "</table></div>"
+        + "<h2>&#128203; Review queue</h2>"
+        + _review_cards(rows)
     )
     return _page("TrendScout — Dashboard", body)
 
@@ -265,11 +510,62 @@ def _save_state(cfg, rows: list) -> None:
 
 
 def _load_state(cfg) -> list:
+    return _load_state_dir(cfg.data_dir)
+
+
+def _load_state_dir(data_dir: str) -> list:
     try:
-        with open(os.path.join(cfg.data_dir, "web_state.json")) as f:
+        with open(os.path.join(data_dir, "web_state.json")) as f:
             return json.load(f)
     except (OSError, ValueError):
         return []
+
+
+def _save_state_dir(data_dir: str, rows: list) -> None:
+    os.makedirs(data_dir, exist_ok=True)
+    with open(os.path.join(data_dir, "web_state.json"), "w") as f:
+        json.dump(rows, f)
+
+
+def _default_sheet_decider(key: str, decision: str) -> str:
+    from .config import get_config
+    from .sheets import apply_decision, build_writer
+
+    return apply_decision(build_writer(get_config()), key, decision)
+
+
+def _save_meta(data_dir: str, rows: list) -> None:
+    from urllib.parse import urlparse
+
+    plats: dict = {}
+    doms: dict = {}
+    for r in rows:
+        for p in str(r.get("platforms", "")).replace("|", " ").replace(",", " ").split():
+            plats[p.lower()] = plats.get(p.lower(), 0) + 1
+        for n in (1, 2, 3):
+            netloc = urlparse(str(r.get(f"supplier_{n}_link", "") or "")).netloc.lower()
+            if netloc:
+                netloc = netloc.replace("www.", "")
+                doms[netloc] = doms.get(netloc, 0) + 1
+    os.makedirs(data_dir, exist_ok=True)
+    with open(os.path.join(data_dir, "run_meta.json"), "w") as f:
+        json.dump(
+            {
+                "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "count": len(rows),
+                "platforms": plats,
+                "supplier_domains": doms,
+            },
+            f,
+        )
+
+
+def _load_meta(data_dir: str) -> dict:
+    try:
+        with open(os.path.join(data_dir, "run_meta.json")) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
 
 
 # ── login brute-force state (server-side, GLOBAL counter — never per-IP, so
@@ -324,6 +620,7 @@ def handle(
     syncer=None,
     state_reader=None,
     data_dir: str | None = None,
+    sheet_decider=None,
 ) -> tuple[int, dict, str]:
     secret = os.environ.get("APP_PASSWORD", "") if secret is None else (secret or "")
 
@@ -384,16 +681,66 @@ def handle(
     if route == "page" and method == "GET":
         if check_auth(headers, secret):
             rows = (state_reader or _default_state_reader)()
-            return 200, _html_headers(), dashboard_html(rows)
+            meta: dict = {}
+            try:
+                if data_dir is None:
+                    from .config import get_config
+
+                    data_dir = get_config().data_dir
+                meta = _load_meta(data_dir)
+            except Exception:
+                meta = {}
+            return 200, _html_headers(), dashboard_html(rows, meta=meta)
         return 200, _html_headers(), login_html()
 
     # ── every action endpoint requires a valid session (server-side gate) ──
     if not check_auth(headers, secret):
         return 401, _json_headers(), json.dumps({"error": "unauthorized"})
 
+    if route == "decide" and method == "POST":
+        form = parse_qs((body or b"").decode("utf-8", "replace"))
+        key = (form.get("key") or [""])[0].strip()
+        decision = (form.get("decision") or [""])[0].strip().lower()
+        if decision not in ("approved", "rejected", "pending"):
+            return 400, _json_headers(), json.dumps({"ok": False, "error": "invalid decision"})
+        if not key:
+            return 400, _json_headers(), json.dumps({"ok": False, "error": "missing key"})
+        if data_dir is None:
+            from .config import get_config
+
+            data_dir = get_config().data_dir
+        rows = _load_state_dir(data_dir)
+        pretty = {"approved": "Approved", "rejected": "Rejected", "pending": "Pending"}[decision]
+        hit = False
+        for r in rows:
+            if str(r.get("canonical_key", "")) == key:
+                r["Approve/Reject"] = pretty
+                hit = True
+        if not hit:
+            return 404, _json_headers(), json.dumps({"ok": False, "error": "unknown row"})
+        _save_state_dir(data_dir, rows)  # page reflects it immediately
+        sheet_result = "skipped"
+        try:
+            sheet_result = (sheet_decider or _default_sheet_decider)(key, pretty)
+        except Exception as err:  # the sheet is a mirror; never lose the decision
+            sheet_result = f"error: {redact_secrets(str(err))}"
+        return (
+            200,
+            _json_headers(),
+            json.dumps({"ok": True, "key": key, "decision": pretty, "sheet": sheet_result}),
+        )
+
     if route == "run" and method == "POST":
         try:
             rows = (runner or _default_runner)()
+            try:
+                if data_dir is None:
+                    from .config import get_config
+
+                    data_dir = get_config().data_dir
+                _save_meta(data_dir, rows)
+            except Exception:
+                pass  # meta is display-only; never fail the run over it
             body = json.dumps({"ok": True, "count": len(rows), "rows": rows})
             return 200, _json_headers(), redact_secrets(body)
         except Exception as err:  # surfaced to the authenticated user only
