@@ -176,8 +176,32 @@ def _save_baselines(data_dir: str, baselines: dict) -> None:
         json.dump(baselines, f)
 
 
-def stage1_discover_trends(cfg: Config | None = None) -> list:
-    """Return Raw_Trend_Feed rows. Plain function — any trigger can call it."""
+# Per-source item-count fields, capped when a lightweight test limit is set.
+_LIMIT_KEYS = ("resultsPerPage", "resultsLimit", "maxItems", "productsPerSearch")
+
+
+def _limited_input(run_input: dict, item_limit: int | None) -> dict:
+    """Cap each source's item-count field for lightweight test pulls.
+
+    With item_limit=None the configured input is returned unchanged (the
+    normal Run Research path)."""
+    out = dict(run_input)
+    if not item_limit:
+        return out
+    for key in _LIMIT_KEYS:
+        if key in out:
+            try:
+                out[key] = max(1, min(int(out[key]), int(item_limit)))
+            except (TypeError, ValueError):
+                out[key] = int(item_limit)
+    return out
+
+
+def stage1_discover_trends(cfg: Config | None = None, item_limit: int | None = None) -> list:
+    """Return Raw_Trend_Feed rows. Plain function — any trigger can call it.
+
+    item_limit caps results per source (used by the Discovery-only test's
+    dropdown); None keeps the configured per-source limits (Run Research)."""
     cfg = cfg or get_config()
     mode = pipeline_mode(cfg)
     raw: list = []
@@ -186,6 +210,8 @@ def stage1_discover_trends(cfg: Config | None = None) -> list:
     if mode == "demo":
         run_idx = next_demo_run_idx(cfg.data_dir)
         raw = generate_demo_raw_items(run_idx)
+        if item_limit:
+            raw = raw[: max(1, int(item_limit))]
         signals = demo_trend_signals()
         status_rows = [
             {
@@ -204,12 +230,13 @@ def stage1_discover_trends(cfg: Config | None = None) -> list:
         status_rows = []
         for key, label, platform, run_input in SOURCES:
             actor = cfg.actors.get(key)
+            effective_input = _limited_input(run_input, item_limit)
             entry = {
                 "key": key,
                 "label": label,
                 "platform": platform,
                 "actor": actor or "—",
-                "input": dict(run_input),
+                "input": effective_input,
                 "raw": 0,
                 "kept": 0,
                 "sample_keys": [],
@@ -220,7 +247,7 @@ def stage1_discover_trends(cfg: Config | None = None) -> list:
                 status_rows.append(entry)
                 continue
             try:
-                items = run_actor(cfg.apify_token, actor, dict(run_input))
+                items = run_actor(cfg.apify_token, actor, effective_input)
                 entry["raw"] = len(items)
                 if items:
                     first = items[0] if isinstance(items[0], dict) else {}

@@ -33,15 +33,16 @@ def run_pipeline(cfg: Config | None = None, writer=None, dry_run: bool = False) 
     return target, writer.read_rows()
 
 
-def run_discovery_test(cfg: Config | None = None) -> list:
+def run_discovery_test(cfg: Config | None = None, item_limit: int | None = None) -> list:
     """Discovery-only TEST path: stage 1 (discovery) + stage 2 (scoring) ONLY.
 
     Deliberately skips stage 3 (supplier sourcing) and stage 4 (review-store
     writes); it can never trigger imports or syncs. Used by the dashboard's
     clearly labeled "Discovery-only test" button for judging discovery quality.
+    item_limit caps results per source (the dashboard's items/source dropdown).
     """
     cfg = cfg or get_config()
-    raw_data = stage1_discover_trends(cfg)
+    raw_data = stage1_discover_trends(cfg, item_limit=item_limit)
     print(f"[disc-test] stage1 discovery: {len(raw_data)} raw rows")
     scored_data = stage2_score_and_dedupe(raw_data, cfg)
     print(f"[disc-test] stage2 scored candidates: {len(scored_data)}")

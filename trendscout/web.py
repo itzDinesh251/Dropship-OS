@@ -170,9 +170,13 @@ _SCRIPT = (
     "body:'key='+encodeURIComponent(k)+'&decision='+encodeURIComponent(d)});"
     "if(r.status===401){location.href='/';return}"
     "if(!r.ok){flash('Decision failed (HTTP '+r.status+')');return}location.reload()}"
-    "async function discTest(btn){if(btn){btn.disabled=true;"
+    "async function discTest(btn){const sel=document.getElementById('discLimit');"
+    "const lim=sel&&sel.value?sel.value:'2';"
+    "if(btn){btn.disabled=true;"
     "btn.textContent='⏳ Running discovery test… (live mode: 1–2 min)'}"
-    "const r=await fetch('/api/disc_test',{method:'POST'});"
+    "const r=await fetch('/api/disc_test',{method:'POST',"
+    "headers:{'Content-Type':'application/x-www-form-urlencoded'},"
+    "body:'limit='+encodeURIComponent(lim)});"
     "if(r.status===401){location.href='/';return}"
     "if(btn){btn.disabled=false;btn.textContent='🧪 Discovery-only test'}"
     "if(!r.ok){let m='Discovery test failed (HTTP '+r.status+')';"
@@ -568,7 +572,9 @@ def _disc_test_html(state: dict) -> str:
     return (
         "<div class=card><h2>&#129514; Discovery-only test results "
         f"{chip}<span class=muted> · finished {esc(str(state.get('finished_at', '')))}"
-        f" · {esc(str(state.get('count', 0)))} candidates</span></h2>"
+        f" · {esc(str(state.get('count', 0)))} candidates"
+        + (f" · {esc(str(state.get('limit')))} items/source" if state.get("limit") else "")
+        + "</span></h2>"
         "<p class=muted><b>Test path</b> — discovery + scoring only: no supplier sourcing, "
         "no review-store writes, no import/sync. Use it to judge discovery quality; the "
         "normal Run Research button above is unchanged.</p>"
@@ -592,6 +598,10 @@ def dashboard_html(rows: list, notice: str | None = None, meta: dict | None = No
         f"<p>{mode_chip} "
         "<button onclick=\"post('/api/run',this)\">&#9654; Run Research</button>"
         "<button class=warn onclick=\"post('/api/sync',this)\">&#10004; Sync approvals</button>"
+        "<label class=muted for=discLimit>&#129514; items/source</label> "
+        "<select id=discLimit title='Max results per source'>"
+        "<option>1</option><option selected>2</option><option>5</option>"
+        "<option>10</option><option>20</option></select> "
         "<button class=disc onclick=\"discTest(this)\">&#129514; Discovery-only test</button>"
         "<button class=sec onclick=\"post('/api/logout')\">Log out</button></p>"
         f"{note}"
@@ -630,11 +640,11 @@ def _default_runner() -> list:
     return rows
 
 
-def _default_disc_test_runner() -> list:
+def _default_disc_test_runner(item_limit: int | None = None) -> list:
     from .config import get_config
     from .pipeline import run_discovery_test
 
-    return run_discovery_test(get_config())
+    return run_discovery_test(get_config(), item_limit=item_limit)
 
 
 def _default_syncer() -> list:
@@ -941,7 +951,14 @@ def handle(
         # Discovery-only TEST path: stage 1 + stage 2 only. Never touches
         # supplier sourcing, review-store writes, or import/sync.
         try:
-            candidates = (disc_runner or _default_disc_test_runner)()
+            limit = 2
+            try:
+                qs = parse_qs((body or b"").decode("utf-8", "replace"))
+                limit = int((qs.get("limit") or ["2"])[0])
+            except (ValueError, TypeError):
+                limit = 2
+            limit = max(1, min(limit, 20))  # clamp: 1..20 items per source
+            candidates = (disc_runner or _default_disc_test_runner)(item_limit=limit)
             if data_dir is None:
                 from .config import get_config
 
@@ -953,6 +970,7 @@ def handle(
             payload = {
                 "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "mode": mode,
+                "limit": limit,
                 "count": len(candidates),
                 "sources": sources,
                 "candidates": candidates,
@@ -966,6 +984,7 @@ def handle(
                     "ok": True,
                     "count": len(candidates),
                     "mode": mode,
+                    "limit": limit,
                     "sources": sources,
                     "panel_html": _disc_test_html(payload),
                     "candidates": candidates,

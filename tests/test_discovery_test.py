@@ -80,7 +80,7 @@ def test_discovery_test_endpoint_auth_and_render(tmp_path, monkeypatch):
         {},
         secret=PW,
         data_dir=str(tmp_path),
-        disc_runner=lambda: called.append(1) or [],
+        disc_runner=lambda item_limit=None: called.append(1) or [],
     )
     assert status == 401
     assert called == []
@@ -92,7 +92,7 @@ def test_discovery_test_endpoint_auth_and_render(tmp_path, monkeypatch):
         _authed(),
         secret=PW,
         data_dir=str(tmp_path),
-        disc_runner=lambda: [cand],
+        disc_runner=lambda item_limit=None: [cand],
     )
     assert status == 200
     resp = json.loads(body)
@@ -183,7 +183,7 @@ def test_disc_test_surfaces_per_source_status_and_errors(tmp_path, monkeypatch):
         _authed(),
         secret=PW,
         data_dir=str(tmp_path),
-        disc_runner=lambda: [],
+        disc_runner=lambda item_limit=None: [],
     )
     assert status == 200
     resp = json.loads(body)
@@ -240,3 +240,65 @@ def test_actor_registry_matches_verified_apify_store():
     assert inputs["trends"]["searchTerms"]
     assert inputs["reddit"]["startUrls"][0]["url"].startswith("https://www.reddit.com/r/")
     assert set(inputs) == {"tiktok", "meta-ads", "pinterest", "trends", "reddit"}
+
+
+def test_disc_test_limit_passthrough_and_clamp(tmp_path, monkeypatch):
+    """The items/source dropdown limit reaches the runner, clamped to 1..20."""
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("APIFY_TOKEN", raising=False)
+    seen = []
+
+    def runner(item_limit=None):
+        seen.append(item_limit)
+        return []
+
+    status, _h, body = handle(
+        "POST", "disc_test", _authed(), b"limit=3",
+        secret=PW, data_dir=str(tmp_path), disc_runner=runner,
+    )
+    assert status == 200
+    assert seen[-1] == 3
+    assert json.loads(body)["limit"] == 3
+
+    status, _h, _ = handle(
+        "POST", "disc_test", _authed(), b"limit=999",
+        secret=PW, data_dir=str(tmp_path), disc_runner=runner,
+    )
+    assert status == 200 and seen[-1] == 20  # clamped
+
+    status, _h, _ = handle(
+        "POST", "disc_test", _authed(), b"",
+        secret=PW, data_dir=str(tmp_path), disc_runner=runner,
+    )
+    assert status == 200 and seen[-1] == 2  # default
+
+    saved = json.loads((tmp_path / "disc_test.json").read_text())
+    assert saved["limit"] == 2
+
+
+def test_limited_input_caps_per_source_fields():
+    from trendscout.stage1_discover import _limited_input
+
+    src = {"searchQueries": ["x"], "resultsPerPage": 20}
+    out = _limited_input(src, 2)
+    assert out["resultsPerPage"] == 2
+    assert src["resultsPerPage"] == 20  # original untouched
+    assert _limited_input(src, None) == src  # None = configured limits (Run Research)
+    assert _limited_input({"resultsLimit": 20, "maxItems": 20}, 5) == {
+        "resultsLimit": 5,
+        "maxItems": 5,
+    }
+    assert _limited_input({"maxItems": 3}, 10)["maxItems"] == 3  # never raises the cap
+    assert _limited_input({"startUrls": []}, 2) == {"startUrls": []}  # no count field
+
+
+def test_dashboard_has_items_per_source_dropdown(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    status, _h, page = handle(
+        "GET", "page", _authed(), secret=PW,
+        state_reader=lambda: [], data_dir=str(tmp_path),
+    )
+    assert status == 200
+    assert "id=discLimit" in page
+    assert "<option selected>2</option>" in page
+    assert "Run Research" in page  # normal pipeline untouched
