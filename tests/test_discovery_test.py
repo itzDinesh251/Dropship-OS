@@ -157,7 +157,7 @@ def test_disc_test_surfaces_per_source_status_and_errors(tmp_path, monkeypatch):
                 "key": "reddit",
                 "label": "Reddit niche subreddits",
                 "platform": "Reddit",
-                "actor": "trudax~reddit-scraper",
+                "actor": "apify~reddit-scraper",
                 "input": {"searches": ["CoolGadgetsPhone"], "maxItems": 20},
                 "raw": 5,
                 "kept": 0,
@@ -168,7 +168,7 @@ def test_disc_test_surfaces_per_source_status_and_errors(tmp_path, monkeypatch):
                 "key": "tiktok",
                 "label": "TikTok Shop / Creative Center",
                 "platform": "TikTok",
-                "actor": "clockwork~tiktok-shop-scraper",
+                "actor": "clockworks~tiktok-scraper",
                 "input": {"searchQueries": ["tiktok made me buy it"]},
                 "raw": 0,
                 "kept": 0,
@@ -190,7 +190,7 @@ def test_disc_test_surfaces_per_source_status_and_errors(tmp_path, monkeypatch):
     assert resp["count"] == 0
     assert len(resp["sources"]) == 2
     panel = resp["panel_html"]
-    assert "trudax~reddit-scraper" in panel
+    assert "apify~reddit-scraper" in panel
     assert "first item keys: title, permalink, authorName" in panel
     assert "actor timed out after 90s" in panel
     assert "No candidates returned." in panel
@@ -214,3 +214,29 @@ def test_demo_run_records_source_status(monkeypatch, tmp_path):
     assert cands
     demo_rows = [s for s in stage1_discover.LAST_SOURCE_STATUS if s["key"] == "demo"]
     assert demo_rows and demo_rows[0]["kept"] > 0 and demo_rows[0]["error"] == ""
+
+
+def test_actor_registry_matches_verified_apify_store():
+    """Actor IDs + input field names verified against the Apify Store
+    (2026-12). The live test previously died on dead IDs ('clockwork~…',
+    'apify~pinterest-scraper', 'epctex~google-trends-scraper') and wrong
+    input shapes — lock the working registry."""
+    from trendscout.config import Config
+    from trendscout.stage1_discover import SOURCES
+
+    cfg = Config()
+    assert cfg.actors["tiktok"] == "clockworks~tiktok-scraper"
+    assert cfg.actors["meta-ads"] == "apify~facebook-ads-scraper"
+    assert cfg.actors["pinterest"] == "memo23~pinterest-search-scraper"
+    assert cfg.actors["reddit"] == "apify~reddit-scraper"
+    assert cfg.actors["trends"] == "axiomworks~google-trends-scraper"
+
+    inputs = {key: run_input for key, _l, _p, run_input in SOURCES}
+    assert "searchQueries" in inputs["tiktok"] and inputs["tiktok"]["searchSection"] == "/video"
+    assert inputs["meta-ads"]["startUrls"][0]["url"].startswith(
+        "https://www.facebook.com/ads/library/"
+    )
+    assert inputs["pinterest"]["searchScope"] == "pins"
+    assert inputs["trends"]["searchTerms"]
+    assert inputs["reddit"]["startUrls"][0]["url"].startswith("https://www.reddit.com/r/")
+    assert set(inputs) == {"tiktok", "meta-ads", "pinterest", "trends", "reddit"}

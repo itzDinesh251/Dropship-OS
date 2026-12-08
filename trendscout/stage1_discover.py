@@ -30,17 +30,83 @@ LAST_SIGNALS: list = []
 LAST_SOURCE_STATUS: list = []
 
 # Source registry: key -> (label, platform, actor input builder)
+# Actor IDs live in config.actors (env-overridable). Inputs follow each
+# actor's documented schema (verified against the Apify Store, 2026-12):
+#   tiktok    clockworks~tiktok-scraper        searchQueries/searchSection/resultsPerPage
+#   meta-ads  apify~facebook-ads-scraper       startUrls (Ad Library search URL)/resultsLimit
+#   pinterest memo23~pinterest-search-scraper  searchQueries/searchScope/maxItems
+#   trends    axiomworks~google-trends-scraper searchTerms/outputs/maxItems
+#   reddit    apify~reddit-scraper             startUrls (subreddit top URLs)/includeMediaLinks/maxItems
 SOURCES = [
-    ("tiktok", "TikTok Shop / Creative Center", "TikTok", {"searchQueries": ["tiktok made me buy it"], "resultsPerPage": 20}),
-    ("meta-ads", "Instagram + Facebook Ads", "IG / FB Ads", {"searchQueries": ["dropshipping"], "resultsPerPage": 20}),
-    ("pinterest", "Pinterest Trends", "Pinterest", {"searchQueries": ["trending products"], "resultsPerPage": 20}),
-    ("trends", "Amazon Movers & Shakers + Google Trends", "Amazon / Google Trends", {"keywords": ["trending products"], "maxItems": 20}),
-    ("reddit", "Reddit niche subreddits", "Reddit", {"searches": ["CoolGadgetsPhone", "shutupandtakemymoney"], "maxItems": 20}),
+    (
+        "tiktok",
+        "TikTok Shop / Creative Center",
+        "TikTok",
+        {
+            "searchQueries": ["tiktok made me buy it"],
+            "searchSection": "/video",
+            "resultsPerPage": 20,
+        },
+    ),
+    (
+        "meta-ads",
+        "Instagram + Facebook Ads",
+        "IG / FB Ads",
+        {
+            "startUrls": [
+                {
+                    "url": "https://www.facebook.com/ads/library/?active_status=active"
+                    "&ad_type=all&country=ALL&q=dropshipping&search_type=keyword_unordered"
+                }
+            ],
+            "resultsLimit": 20,
+        },
+    ),
+    (
+        "pinterest",
+        "Pinterest Trends",
+        "Pinterest",
+        {"searchQueries": ["trending products"], "searchScope": "pins", "maxItems": 20},
+    ),
+    (
+        "trends",
+        "Amazon Movers & Shakers + Google Trends",
+        "Amazon / Google Trends",
+        {
+            "searchTerms": ["trending products", "tiktok made me buy it"],
+            "outputs": ["relatedQueries", "relatedTopics"],
+            "maxItems": 20,
+        },
+    ),
+    (
+        "reddit",
+        "Reddit niche subreddits",
+        "Reddit",
+        {
+            "startUrls": [
+                {"url": "https://www.reddit.com/r/shutupandtakemymoney/top/?t=week"},
+                {"url": "https://www.reddit.com/r/CoolGadgets/top/?t=week"},
+            ],
+            "includeMediaLinks": True,
+            "maxItems": 20,
+        },
+    ),
 ]
 
 
 def _normalize_row(r: dict, platform: str, source_key: str) -> dict | None:
-    name = as_str(r.get("product_name") or r.get("title") or r.get("productName"))
+    name = as_str(
+        r.get("product_name")
+        or r.get("title")
+        or r.get("productName")
+        or r.get("desc")
+        or r.get("caption")
+        or r.get("headline")
+        or r.get("postTitle")
+        or r.get("pageName")
+        or r.get("text")
+        or r.get("query")
+    )
     url = as_str(
         r.get("content_url")
         or r.get("url")
@@ -50,6 +116,13 @@ def _normalize_row(r: dict, platform: str, source_key: str) -> dict | None:
         or r.get("webVideoUrl")
         or r.get("shareUrl")
         or r.get("postUrl")
+        or r.get("permalink")
+        or r.get("postLink")
+        or r.get("adLinkUrl")
+        or r.get("adSnapshotUrl")
+        or r.get("linkUrl")
+        or r.get("landingPageUrl")
+        or r.get("sourceUrl")
     )
     if not name or not url:
         return None
@@ -62,10 +135,21 @@ def _normalize_row(r: dict, platform: str, source_key: str) -> dict | None:
         "content_url": url,
         "engagement_metrics": {
             "views": as_num(r.get("views") or r.get("playCount") or r.get("videoPlayCount")),
-            "likes": as_num(r.get("likes") or r.get("diggCount")),
-            "comments": as_num(r.get("comments") or r.get("commentCount")),
-            "shares": as_num(r.get("shares") or r.get("shareCount")),
-            "sold_count": as_num(r.get("soldCount") or r.get("sold") or r.get("sales")),
+            "likes": as_num(
+                r.get("likes") or r.get("diggCount") or r.get("upVotes") or r.get("ups")
+                or r.get("saves") or r.get("reactions")
+            ),
+            "comments": as_num(
+                r.get("comments") or r.get("commentCount") or r.get("numberOfComments")
+                or r.get("commentsCount")
+            ),
+            "shares": as_num(
+                r.get("shares") or r.get("shareCount") or r.get("repin_count") or r.get("repins")
+            ),
+            "sold_count": as_num(
+                r.get("soldCount") or r.get("sold") or r.get("sales")
+                or r.get("itemsSold") or r.get("totalSold") or r.get("salesVolume")
+            ),
         },
         "thumbnail_image_url": as_str(r.get("thumbnail_image_url") or r.get("thumbnailUrl") or r.get("imageUrl") or r.get("cover")),
         "seller_info": as_str(r.get("seller_info") or r.get("authorName") or r.get("author")),
