@@ -25,6 +25,10 @@ from .demo_data import demo_trend_signals, generate_demo_raw_items, next_demo_ru
 # Trend signals from the most recent stage-1 run (read by stage 2).
 LAST_SIGNALS: list = []
 
+# Per-source outcome of the most recent stage-1 run (read by the Discovery-only
+# test panel: raw/kept counts, redacted errors, first-item key names).
+LAST_SOURCE_STATUS: list = []
+
 # Source registry: key -> (label, platform, actor input builder)
 SOURCES = [
     ("tiktok", "TikTok Shop / Creative Center", "TikTok", {"searchQueries": ["tiktok made me buy it"], "resultsPerPage": 20}),
@@ -37,7 +41,16 @@ SOURCES = [
 
 def _normalize_row(r: dict, platform: str, source_key: str) -> dict | None:
     name = as_str(r.get("product_name") or r.get("title") or r.get("productName"))
-    url = as_str(r.get("content_url") or r.get("url") or r.get("link") or r.get("video_url"))
+    url = as_str(
+        r.get("content_url")
+        or r.get("url")
+        or r.get("link")
+        or r.get("video_url")
+        or r.get("productUrl")
+        or r.get("webVideoUrl")
+        or r.get("shareUrl")
+        or r.get("postUrl")
+    )
     if not name or not url:
         return None
     now = time.time()
@@ -90,20 +103,56 @@ def stage1_discover_trends(cfg: Config | None = None) -> list:
         run_idx = next_demo_run_idx(cfg.data_dir)
         raw = generate_demo_raw_items(run_idx)
         signals = demo_trend_signals()
+        status_rows = [
+            {
+                "key": "demo",
+                "label": "Demo catalog (synthetic)",
+                "platform": "DEMO",
+                "actor": "—",
+                "input": {},
+                "raw": len(raw),
+                "kept": len(raw),
+                "sample_keys": [],
+                "error": "",
+            }
+        ]
     else:
-        for key, _label, platform, run_input in SOURCES:
+        status_rows = []
+        for key, label, platform, run_input in SOURCES:
             actor = cfg.actors.get(key)
+            entry = {
+                "key": key,
+                "label": label,
+                "platform": platform,
+                "actor": actor or "—",
+                "input": dict(run_input),
+                "raw": 0,
+                "kept": 0,
+                "sample_keys": [],
+                "error": "",
+            }
             if not actor:
+                entry["error"] = "no actor configured"
+                status_rows.append(entry)
                 continue
             try:
                 items = run_actor(cfg.apify_token, actor, dict(run_input))
+                entry["raw"] = len(items)
+                if items:
+                    first = items[0] if isinstance(items[0], dict) else {}
+                    entry["sample_keys"] = sorted(str(k) for k in first.keys())[:16]
                 for r in items:
                     row = _normalize_row(r, platform, key)
                     if row:
                         raw.append(row)
+                        entry["kept"] += 1
             except Exception as err:
                 # NEVER mix synthetic rows into a live feed — record and move on.
-                print(f"[stage1] {key}: {redact_secrets(str(err))}")
+                entry["error"] = redact_secrets(str(err))[:300]
+                print(f"[stage1] {key}: {entry['error']}")
+            status_rows.append(entry)
+    global LAST_SOURCE_STATUS
+    LAST_SOURCE_STATUS = status_rows
 
     # Growth baselines: first-seen engagement snapshot per row (persisted so
     # later runs measure delta-against-baseline, not volume).

@@ -97,6 +97,7 @@ def test_discovery_test_endpoint_auth_and_render(tmp_path, monkeypatch):
     assert status == 200
     resp = json.loads(body)
     assert resp["ok"] and resp["count"] == 1 and resp["mode"] == "DEMO"
+    assert "Widget X" in (resp.get("panel_html") or "")  # response-driven render path
 
     saved = json.loads((tmp_path / "disc_test.json").read_text())
     assert saved["mode"] == "DEMO" and saved["count"] == 1
@@ -138,3 +139,78 @@ def test_dashboard_shows_labeled_discovery_test_button(tmp_path, monkeypatch):
     assert "discTest" in page  # wired button handler
     assert "Run Research" in page  # normal pipeline button untouched
     assert "Sync approvals" in page  # nothing removed
+    assert "id=discpanel" in page  # response-driven results container
+
+
+def test_disc_test_surfaces_per_source_status_and_errors(tmp_path, monkeypatch):
+    """Zero candidates must explain itself: per-source raw/kept counts, redacted
+    errors, and first-item key names when rows were dropped by normalization."""
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("APIFY_TOKEN", raising=False)
+    from trendscout import stage1_discover
+
+    monkeypatch.setattr(
+        stage1_discover,
+        "LAST_SOURCE_STATUS",
+        [
+            {
+                "key": "reddit",
+                "label": "Reddit niche subreddits",
+                "platform": "Reddit",
+                "actor": "trudax~reddit-scraper",
+                "input": {"searches": ["CoolGadgetsPhone"], "maxItems": 20},
+                "raw": 5,
+                "kept": 0,
+                "sample_keys": ["title", "permalink", "authorName"],
+                "error": "",
+            },
+            {
+                "key": "tiktok",
+                "label": "TikTok Shop / Creative Center",
+                "platform": "TikTok",
+                "actor": "clockwork~tiktok-shop-scraper",
+                "input": {"searchQueries": ["tiktok made me buy it"]},
+                "raw": 0,
+                "kept": 0,
+                "sample_keys": [],
+                "error": "actor timed out after 90s",
+            },
+        ],
+    )
+    status, _h, body = handle(
+        "POST",
+        "disc_test",
+        _authed(),
+        secret=PW,
+        data_dir=str(tmp_path),
+        disc_runner=lambda: [],
+    )
+    assert status == 200
+    resp = json.loads(body)
+    assert resp["count"] == 0
+    assert len(resp["sources"]) == 2
+    panel = resp["panel_html"]
+    assert "trudax~reddit-scraper" in panel
+    assert "first item keys: title, permalink, authorName" in panel
+    assert "actor timed out after 90s" in panel
+    assert "No candidates returned." in panel
+
+
+def test_normalize_accepts_common_actor_url_fields():
+    from trendscout.stage1_discover import _normalize_row
+
+    for key in ("productUrl", "webVideoUrl", "shareUrl", "postUrl"):
+        row = _normalize_row({"title": "Widget", key: "https://x.example/p/1"}, "TikTok", "tiktok")
+        assert row is not None, key
+        assert row["content_url"] == "https://x.example/p/1"
+
+
+def test_demo_run_records_source_status(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("APIFY_TOKEN", raising=False)
+    from trendscout import pipeline, stage1_discover
+
+    cands = pipeline.run_discovery_test()
+    assert cands
+    demo_rows = [s for s in stage1_discover.LAST_SOURCE_STATUS if s["key"] == "demo"]
+    assert demo_rows and demo_rows[0]["kept"] > 0 and demo_rows[0]["error"] == ""

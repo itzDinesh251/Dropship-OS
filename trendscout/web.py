@@ -174,10 +174,13 @@ _SCRIPT = (
     "btn.textContent='⏳ Running discovery test… (live mode: 1–2 min)'}"
     "const r=await fetch('/api/disc_test',{method:'POST'});"
     "if(r.status===401){location.href='/';return}"
-    "if(!r.ok){if(btn){btn.disabled=false;btn.textContent='🧪 Discovery-only test'}"
-    "let m='Discovery test failed (HTTP '+r.status+')';"
+    "if(btn){btn.disabled=false;btn.textContent='🧪 Discovery-only test'}"
+    "if(!r.ok){let m='Discovery test failed (HTTP '+r.status+')';"
     "try{const j=await r.json();if(j&&j.error){m=j.error}}catch(e){}flash(m);return}"
-    "location.reload()}"
+    "try{const j=await r.json();const d=document.getElementById('discpanel');"
+    "if(d&&j&&j.panel_html){d.innerHTML=j.panel_html;"
+    "d.scrollIntoView({behavior:'smooth',block:'start'})}else{location.reload()}}"
+    "catch(e){location.reload()}}"
 )
 
 
@@ -528,6 +531,40 @@ def _disc_test_html(state: dict) -> str:
             f"<p>Links: {' · '.join(link_html) if link_html else '<span class=muted>none</span>'}</p>"
             "</div>"
         )
+    src_rows = state.get("sources") or []
+    src_html = ""
+    if src_rows:
+        trs = []
+        for s in src_rows:
+            err = str(s.get("error") or "")
+            if err:
+                status = f"<span class=chip warn>error</span> {esc(err)}"
+            elif s.get("raw"):
+                status = "<span class='chip ok'>ok</span>"
+                if not s.get("kept"):
+                    keys = ", ".join(str(k) for k in (s.get("sample_keys") or [])[:12])
+                    status += (
+                        f" <span class=muted>all {esc(str(s.get('raw')))} rows lacked a product"
+                        f" name or post URL — first item keys: {esc(keys)}</span>"
+                    )
+            else:
+                status = "<span class=chip warn>0 items returned</span>"
+            inp = esc(json.dumps(s.get("input") or {}, sort_keys=True))
+            trs.append(
+                "<tr>"
+                f"<td>{esc(str(s.get('label', '')))}</td>"
+                f"<td class=muted>{esc(str(s.get('actor', '')))}<br><span class=muted>{inp}</span></td>"
+                f"<td>{esc(str(s.get('raw', 0)))}</td>"
+                f"<td>{esc(str(s.get('kept', 0)))}</td>"
+                f"<td>{status}</td>"
+                "</tr>"
+            )
+        src_html = (
+            "<table><tr><th>Source</th><th>Actor + input</th><th>Raw items</th>"
+            "<th>Kept</th><th>Status</th></tr>"
+            + "".join(trs)
+            + "</table>"
+        )
     return (
         "<div class=card><h2>&#129514; Discovery-only test results "
         f"{chip}<span class=muted> · finished {esc(str(state.get('finished_at', '')))}"
@@ -535,6 +572,7 @@ def _disc_test_html(state: dict) -> str:
         "<p class=muted><b>Test path</b> — discovery + scoring only: no supplier sourcing, "
         "no review-store writes, no import/sync. Use it to judge discovery quality; the "
         "normal Run Research button above is unchanged.</p>"
+        + src_html
         + ("".join(rows_html) or "<p class=muted>No candidates returned.</p>")
         + "</div>"
     )
@@ -568,7 +606,9 @@ def dashboard_html(rows: list, notice: str | None = None, meta: dict | None = No
         "<table><tr><th>Group</th><th>Variable</th><th>Status</th></tr>"
         + _env_rows_html()
         + "</table></div>"
+        + "<div id=discpanel>"
         + _disc_test_html(disc or {})
+        + "</div>"
         + "<h2>&#128203; Review queue</h2>"
         + _review_cards(rows)
     )
@@ -907,10 +947,14 @@ def handle(
 
                 data_dir = get_config().data_dir
             mode = "LIVE" if os.environ.get("APIFY_TOKEN") else "DEMO"
+            from .stage1_discover import LAST_SOURCE_STATUS
+
+            sources = list(LAST_SOURCE_STATUS)
             payload = {
                 "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "mode": mode,
                 "count": len(candidates),
+                "sources": sources,
                 "candidates": candidates,
             }
             try:
@@ -918,7 +962,14 @@ def handle(
             except Exception:
                 pass  # panel state is display-only; never fail the test over it
             body = json.dumps(
-                {"ok": True, "count": len(candidates), "mode": mode, "candidates": candidates}
+                {
+                    "ok": True,
+                    "count": len(candidates),
+                    "mode": mode,
+                    "sources": sources,
+                    "panel_html": _disc_test_html(payload),
+                    "candidates": candidates,
+                }
             )
             return 200, _json_headers(), redact_secrets(body)
         except Exception as err:
