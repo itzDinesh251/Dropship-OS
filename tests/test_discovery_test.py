@@ -236,6 +236,9 @@ def test_actor_registry_matches_verified_apify_store():
     assert inputs["meta-ads"]["startUrls"][0]["url"].startswith(
         "https://www.facebook.com/ads/library/"
     )
+    # Detail fetching must be on, or rows carry list-view metadata only and
+    # the `snapshot` creative object is missing (Bug 1).
+    assert inputs["meta-ads"]["isDetailsPerAd"] is True
     assert inputs["pinterest"]["searchScope"] == "pins"
     assert inputs["trends"]["searchTerms"]
     assert inputs["reddit"]["startUrls"][0]["url"].startswith("https://www.reddit.com/r/")
@@ -302,3 +305,144 @@ def test_dashboard_has_items_per_source_dropdown(tmp_path, monkeypatch):
     assert "id=discLimit" in page
     assert "<option selected>2</option>" in page
     assert "Run Research" in page  # normal pipeline untouched
+
+
+def test_meta_ads_snapshot_normalization():
+    """FB rows: creative lives in `snapshot` (enabled via isDetailsPerAd).
+    Name is NOT mandatory; keep rule = (image|video preview) AND
+    (link_url | body text). All field names verified against the actor's
+    documented output schema + the Bug-1 spec (2026-12)."""
+    from trendscout.stage1_discover import _normalize_row_ex
+
+    row_full = {
+        "adArchiveID": "987654321098765",
+        "pageName": "Top Gadgets",
+        "publisherPlatform": ["facebook", "instagram"],
+        "snapshot": {
+            "page_name": "Top Gadgets",
+            "body": {"text": "This gadget sells out weekly!\nGrab yours now."},
+            "link_url": "https://shop.example.com/gadget",
+            "images": [{"original_image_url": "https://cdn.example.com/a.jpg"}],
+            "videos": [{"video_preview_image_url": "https://cdn.example.com/v.jpg"}],
+        },
+    }
+    row, reason = _normalize_row_ex(row_full, "Meta Ads", "meta-ads")
+    assert reason is None
+    assert row["product_name"] == "Top Gadgets"
+    assert row["content_url"] == "https://shop.example.com/gadget"
+    assert row["thumbnail_image_url"] == "https://cdn.example.com/a.jpg"
+    assert row["thumbnail_candidates"] == [
+        "https://cdn.example.com/a.jpg",
+        "https://cdn.example.com/v.jpg",
+    ]
+    assert row["platforms"] == ["facebook", "instagram"]
+
+    # No page name -> first line of ad body text; no link_url -> library URL.
+    row2, _ = _normalize_row_ex(
+        {
+            "adArchiveId": "111",
+            "snapshot": {
+                "body": {"text": "First line here\nsecond"},
+                "images": [{"original_image_url": "https://cdn.example.com/b.jpg"}],
+            },
+        },
+        "Meta Ads",
+        "meta-ads",
+    )
+    assert row2["product_name"] == "First line here"
+    assert row2["content_url"] == "https://www.facebook.com/ads/library/?id=111"
+    assert row2["platforms"] == ["facebook"]
+
+    # No name at all -> "Ad {id}"; name is never mandatory to KEEP the row.
+    row3, _ = _normalize_row_ex(
+        {
+            "adArchiveID": "222",
+            "snapshot": {
+                "link_url": "https://shop.example.com/x",
+                "videos": [{"video_preview_image_url": "https://cdn.example.com/c.jpg"}],
+            },
+        },
+        "Meta Ads",
+        "meta-ads",
+    )
+    assert row3["product_name"] == "Ad 222"
+
+    # Structured rejection reasons (never silent drops).
+    assert _normalize_row_ex(
+        {"adArchiveID": "3", "snapshot": {"link_url": "https://x"}}, "Meta Ads", "meta-ads"
+    ) == (None, "no_creative")
+    assert _normalize_row_ex(
+        {"adArchiveID": "4", "snapshot": {"images": [{"original_image_url": "https://c/x.jpg"}]}},
+        "Meta Ads",
+        "meta-ads",
+    ) == (None, "no_link_or_ad_copy")
+    # List-view row without a snapshot (the exact screenshot-3 failure).
+    assert _normalize_row_ex(
+        {"adArchiveID": "5", "categories": ["HOUSING"]}, "Meta Ads", "meta-ads"
+    ) == (None, "no_creative")
+
+
+def test_generic_rejection_reason_is_structured():
+    from trendscout.stage1_discover import _normalize_row_ex
+
+    row, reason = _normalize_row_ex({"title": "no url here"}, "TikTok", "tiktok")
+    assert row is None and reason == "missing_name_or_url"
+
+
+def test_merge_unions_platform_tags_and_thumbnail_candidates():
+    from trendscout.stage2_score import merge_raw_items
+
+    base = {
+        "id": "a",
+        "product_name": "Gadget",
+        "source_platform": "Meta Ads",
+        "source_key": "meta-ads",
+        "content_url": "https://x/1",
+        "platforms": ["facebook", "instagram"],
+        "engagement_metrics": {
+            "views": 0,
+            "likes": 0,
+            "comments": 0,
+            "shares": 0,
+            "sold_count": 0,
+        },
+        "thumbnail_image_url": "https://cdn/1.jpg",
+        "thumbnail_candidates": ["https://cdn/1.jpg", "https://cdn/2.jpg"],
+        "seller_info": "",
+        "keyword": "",
+        "date_scraped": 1.0,
+        "date_first_seen": 1.0,
+        "image_hash": None,
+        "baseline_engagement_score": None,
+    }
+    merged = merge_raw_items([base])
+    assert merged[0]["platforms"] == ["facebook", "instagram"]
+    assert merged[0]["thumbnail_candidates"] == ["https://cdn/1.jpg", "https://cdn/2.jpg"]
+
+
+def test_panel_shows_structured_rejection_reasons(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    from trendscout.web import _disc_test_html
+
+    html = _disc_test_html(
+        {
+            "finished_at": "now",
+            "mode": "LIVE",
+            "count": 0,
+            "sources": [
+                {
+                    "key": "meta-ads",
+                    "label": "Facebook Ads",
+                    "actor": "apify~facebook-ads-scraper",
+                    "input": {},
+                    "raw": 2,
+                    "kept": 0,
+                    "sample_keys": [],
+                    "error": "",
+                    "rejection_reasons": [{"reason": "no_creative", "count": 2}],
+                }
+            ],
+            "candidates": [],
+        }
+    )
+    assert "no_creative" in html and "rejected" in html

@@ -21,7 +21,9 @@ def merge_raw_items(items: list) -> list:
             key=len,
             default="",
         )
-        platforms = sorted({i["source_platform"] for i in group})
+        platforms = sorted(
+            {p for i in group for p in (i.get("platforms") or [i["source_platform"]])}
+        )
         links: list = []
         seen_urls: set = set()
         for i in group:
@@ -38,6 +40,8 @@ def merge_raw_items(items: list) -> list:
                 "canonical_key": slug(rep["product_name"]),
                 "canonical_name": rep["product_name"],
                 "thumbnail_image_url": rep["thumbnail_image_url"],
+                "thumbnail_candidates": [u for u in (rep.get("thumbnail_candidates") or []) if u]
+                or ([rep["thumbnail_image_url"]] if rep.get("thumbnail_image_url") else []),
                 "items": group,
                 "platforms": platforms,
                 "content_links": links,

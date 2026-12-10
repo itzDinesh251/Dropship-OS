@@ -541,15 +541,35 @@ def _disc_test_html(state: dict) -> str:
         trs = []
         for s in src_rows:
             err = str(s.get("error") or "")
+            rej = s.get("rejection_reasons") or []
+            rej_total = sum(int(x.get("count", 0)) or 0 for x in rej)
+
+            def _rej_parts() -> str:
+                return ", ".join(
+                    f"{esc(str(x.get('reason', '')))} ×{esc(str(x.get('count', 0)))}"
+                    for x in rej[:4]
+                )
+
             if err:
                 status = f"<span class=chip warn>error</span> {esc(err)}"
             elif s.get("raw"):
                 status = "<span class='chip ok'>ok</span>"
                 if not s.get("kept"):
-                    keys = ", ".join(str(k) for k in (s.get("sample_keys") or [])[:12])
+                    if rej:
+                        status += (
+                            f" <span class=muted>— all {esc(str(s.get('raw')))} rows"
+                            f" rejected: {_rej_parts()}</span>"
+                        )
+                    else:
+                        keys = ", ".join(str(k) for k in (s.get("sample_keys") or [])[:12])
+                        status += (
+                            f" <span class=muted>all {esc(str(s.get('raw')))} rows lacked a product"
+                            f" name or post URL — first item keys: {esc(keys)}</span>"
+                        )
+                elif rej_total:
                     status += (
-                        f" <span class=muted>all {esc(str(s.get('raw')))} rows lacked a product"
-                        f" name or post URL — first item keys: {esc(keys)}</span>"
+                        f" <span class=muted>— {esc(str(rej_total))} rejected:"
+                        f" {_rej_parts()}</span>"
                     )
             else:
                 status = "<span class=chip warn>0 items returned</span>"

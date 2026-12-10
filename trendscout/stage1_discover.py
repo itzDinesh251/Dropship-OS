@@ -59,9 +59,13 @@ SOURCES = [
                     "&ad_type=all&country=ALL&q=dropshipping&search_type=keyword_unordered"
                 }
             ],
-            "resultsLimit": 20,
-        },
-    ),
+                "resultsLimit": 20,
+                # Detail fetch per ad so rows carry the creative `snapshot`
+                # (ad copy, images, video previews, destination link) instead
+                # of bare list-view metadata. Verified flag name, 2026-12.
+                "isDetailsPerAd": True,
+            },
+        ),
     (
         "pinterest",
         "Pinterest Trends",
@@ -94,7 +98,136 @@ SOURCES = [
 ]
 
 
-def _normalize_row(r: dict, platform: str, source_key: str) -> dict | None:
+_FB_AD_LIBRARY_URL = "https://www.facebook.com/ads/library/?id="
+
+
+def _fb_body_text(snap: dict) -> str:
+    """Ad copy from the creative snapshot. The output schema documents
+    `snapshot` as 'title, body, and media' but leaves inner properties open
+    ('other properties may be included'); body may be a dict with .text."""
+    body = snap.get("body")
+    if isinstance(body, dict):
+        return as_str(body.get("text") or body.get("description"))
+    return as_str(body) or as_str(snap.get("text") or snap.get("description"))
+
+
+def _fb_thumb_candidates(snap: dict) -> list:
+    """Image + video-preview URLs from the snapshot creatives.
+
+    Field names per the actor's real output (see Bug-1 spec): images[]
+    carry original_image_url, videos[] carry video_preview_image_url; the
+    schema leaves snapshot open, so common spellings are accepted too."""
+    cands: list = []
+
+    def _add(v) -> None:
+        v = as_str(v)
+        if v and v not in cands:
+            cands.append(v)
+
+    images = snap.get("images")
+    if isinstance(images, (dict, str)):
+        images = [images]
+    for img in images or []:
+        if isinstance(img, str):
+            _add(img)
+        elif isinstance(img, dict):
+            _add(
+                img.get("original_image_url")
+                or img.get("originalImageUrl")
+                or img.get("resized_image_url")
+                or img.get("url")
+            )
+    videos = snap.get("videos")
+    if isinstance(videos, (dict, str)):
+        videos = [videos]
+    for vid in videos or []:
+        if isinstance(vid, str):
+            _add(vid)
+        elif isinstance(vid, dict):
+            _add(
+                vid.get("video_preview_image_url")
+                or vid.get("videoPreviewImageUrl")
+                or vid.get("preview_image_url")
+            )
+    return cands
+
+
+def _normalize_meta_ads_row(r: dict, platform: str, source_key: str) -> tuple:
+    """Meta Ad Library rows are LIST-view metadata; the creative (ad copy,
+    media, destination link) lives in the nested `snapshot` object, which the
+    actor populates when per-ad detail fetching is enabled (input flag
+    `isDetailsPerAd`, verified in the actor's input schema 2026-12).
+
+    Relaxed validator (per spec): product name is NOT mandatory — keep rows
+    with (an image or video preview) AND (link_url or ad body text).
+    Display name: snapshot page name -> first line of ad body -> "Ad {id}".
+    Post URL: snapshot link_url -> Ad Library URL built from the ad id.
+    Platform tag: publisher platforms as-is (Instagram placements come from
+    this same source)."""
+    snap = r.get("snapshot")
+    if not isinstance(snap, dict):
+        snap = {}
+    ad_id = as_str(r.get("adArchiveID") or r.get("adArchiveId") or r.get("adId"))
+    body_text = _fb_body_text(snap)
+    link_url = as_str(
+        snap.get("link_url") or snap.get("linkUrl") or r.get("link_url") or r.get("linkUrl")
+    )
+    thumbs = _fb_thumb_candidates(snap)
+    if not thumbs:
+        return None, "no_creative"
+    if not link_url and not body_text:
+        return None, "no_link_or_ad_copy"
+    post_url = link_url or (f"{_FB_AD_LIBRARY_URL}{ad_id}" if ad_id else "")
+    if not post_url:
+        return None, "no_post_url"
+    name = as_str(snap.get("page_name") or snap.get("pageName") or r.get("pageName"))
+    if not name and body_text:
+        name = body_text.strip().splitlines()[0][:120]
+    if not name:
+        name = f"Ad {ad_id}" if ad_id else ""
+    plat_field = (
+        snap.get("publisher_platforms")
+        or r.get("publisherPlatform")
+        or r.get("publisher_platforms")
+    )
+    if isinstance(plat_field, str):
+        plat_field = [plat_field]
+    platforms = [str(p).strip().lower() for p in (plat_field or []) if str(p).strip()] or [
+        "facebook"
+    ]
+    now = time.time()
+    return {
+        "id": as_str(r.get("id") or f"{source_key}:{ad_id or post_url}"),
+        "product_name": name,
+        "source_platform": platform,
+        "source_key": source_key,
+        "content_url": post_url,
+        "platforms": platforms,
+        "engagement_metrics": {
+            "views": 0,
+            "likes": 0,
+            "comments": 0,
+            "shares": 0,
+            "sold_count": 0,
+        },
+        "thumbnail_image_url": thumbs[0],
+        "thumbnail_candidates": thumbs,
+        "seller_info": "",
+        "keyword": as_str(r.get("keyword")),
+        "date_scraped": now,
+        "date_first_seen": now,
+        "image_hash": None,
+        "baseline_engagement_score": None,
+    }, None
+
+
+def _normalize_row_ex(r: dict, platform: str, source_key: str) -> tuple:
+    """Normalize one raw actor row -> (row | None, reject_reason | None).
+
+    Every rejection carries a structured reason code (surfaced per source in
+    the status table), never just a log line."""
+    if source_key == "meta-ads":
+        return _normalize_meta_ads_row(r, platform, source_key)
     name = as_str(
         r.get("product_name")
         or r.get("title")
@@ -125,9 +258,15 @@ def _normalize_row(r: dict, platform: str, source_key: str) -> dict | None:
         or r.get("sourceUrl")
     )
     if not name or not url:
-        return None
+        return None, "missing_name_or_url"
     now = time.time()
-    return {
+    thumb = as_str(
+        r.get("thumbnail_image_url")
+        or r.get("thumbnailUrl")
+        or r.get("imageUrl")
+        or r.get("cover")
+    )
+    row = {
         "id": as_str(r.get("id") or f"{source_key}:{url}"),
         "product_name": name,
         "source_platform": platform,
@@ -151,7 +290,8 @@ def _normalize_row(r: dict, platform: str, source_key: str) -> dict | None:
                 or r.get("itemsSold") or r.get("totalSold") or r.get("salesVolume")
             ),
         },
-        "thumbnail_image_url": as_str(r.get("thumbnail_image_url") or r.get("thumbnailUrl") or r.get("imageUrl") or r.get("cover")),
+        "thumbnail_image_url": thumb,
+        "thumbnail_candidates": [thumb] if thumb else [],
         "seller_info": as_str(r.get("seller_info") or r.get("authorName") or r.get("author")),
         "keyword": as_str(r.get("keyword")),
         "date_scraped": now,
@@ -159,6 +299,12 @@ def _normalize_row(r: dict, platform: str, source_key: str) -> dict | None:
         "image_hash": None,
         "baseline_engagement_score": None,
     }
+    return row, None
+
+
+def _normalize_row(r: dict, platform: str, source_key: str) -> dict | None:
+    row, _reason = _normalize_row_ex(r, platform, source_key)
+    return row
 
 
 def _load_baselines(data_dir: str) -> dict:
@@ -241,6 +387,7 @@ def stage1_discover_trends(cfg: Config | None = None, item_limit: int | None = N
                 "kept": 0,
                 "sample_keys": [],
                 "error": "",
+                "rejection_reasons": [],
             }
             if not actor:
                 entry["error"] = "no actor configured"
@@ -252,11 +399,19 @@ def stage1_discover_trends(cfg: Config | None = None, item_limit: int | None = N
                 if items:
                     first = items[0] if isinstance(items[0], dict) else {}
                     entry["sample_keys"] = sorted(str(k) for k in first.keys())[:16]
+                reject_reasons: dict = {}
                 for r in items:
-                    row = _normalize_row(r, platform, key)
+                    row, reason = _normalize_row_ex(r, platform, key)
                     if row:
                         raw.append(row)
                         entry["kept"] += 1
+                    else:
+                        code = reason or "unknown"
+                        reject_reasons[code] = reject_reasons.get(code, 0) + 1
+                entry["rejection_reasons"] = [
+                    {"reason": k, "count": v}
+                    for k, v in sorted(reject_reasons.items(), key=lambda kv: -kv[1])
+                ]
             except Exception as err:
                 # NEVER mix synthetic rows into a live feed — record and move on.
                 entry["error"] = redact_secrets(str(err))[:300]
