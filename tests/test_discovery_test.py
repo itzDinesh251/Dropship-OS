@@ -1068,3 +1068,71 @@ def test_panel_cards_have_source_tabs_and_grid(tmp_path, monkeypatch):
     assert "pSrc(this,'tiktok')" in html_out and "pSrc(this,'reddit')" in html_out
     assert "id=discPanelGrid" in html_out
     assert html_out.count("class='card gcard' data-source=") == 2
+
+
+def test_sections_live_in_separate_views_with_nav(tmp_path):
+    """Main page = controls + stats + results; other sections live in their
+    own views (?view=…), all present in the DOM, one visible at a time."""
+    code, _h, body = handle(
+        "GET", "page", _authed(), secret=PW, state_reader=lambda: [], data_dir=str(tmp_path)
+    )
+    assert code == 200
+    for key in ("research", "activity", "integrations", "approvals"):
+        assert f"id=pg-{key}" in body  # nothing removed — each has its home
+    assert "id=pg-research>" in body  # research active by default
+    assert "id=pg-activity hidden" in body  # other views collapsed
+    assert "Pipeline activity" in body and "Review queue" in body
+    assert "?view=activity" in body and "?view=integrations" in body
+    code, _h, body = handle(
+        "GET",
+        "page",
+        dict(_authed(), view=["integrations"]),
+        secret=PW,
+        state_reader=lambda: [],
+        data_dir=str(tmp_path),
+    )
+    assert code == 200
+    assert "id=pg-integrations>" in body and "id=pg-research hidden" in body
+
+
+def test_report_status_tab_shows_status_table():
+    from trendscout.web import _disc_test_html
+
+    state = {
+        "finished_at": "2026-12-10 12:00:00",
+        "mode": "MOCK",
+        "count": 1,
+        "limit": 2,
+        "sources": [
+            {
+                "label": "TikTok Shop / Creative Center",
+                "actor": "MOCK · discovery_mock_data.json",
+                "input": {"mock": True},
+                "raw": 3,
+                "kept": 3,
+                "status": "ok",
+            }
+        ],
+        "candidates": [
+            {"product_name": "Neck Fan", "source_key": "tiktok", "row_status": "kept",
+             "scores": {"total": 88}, "source_keys": ["tiktok"]}
+        ],
+    }
+    html_ = _disc_test_html(state)
+    assert "Report status" in html_
+    assert "pSrc(this,'report')" in html_
+    assert "id=discPanelReport" in html_  # panel status table lives under the tab
+    assert "TikTok Shop / Creative Center" in html_  # exact status table rows
+    from trendscout.web import _disc_grid_html
+
+    grid = _disc_grid_html(
+        {
+            "runs": [{"id": "run_x", "finished_at": "2026-12-10 12:00:00",
+                      "feed_mode": "mock", "status": "ok", "total_kept_items": 1}],
+            "candidates": [{"run_id": "run_x", "source_key": "tiktok",
+                            "row_status": "kept", "product_name": "Neck Fan",
+                            "score_total": 88}],
+        }
+    )
+    assert "gSrc(this,'report')" in grid  # saved-runs grid gets the same tab
+    assert "data-role=report" in grid  # per-run report block under the Report tab

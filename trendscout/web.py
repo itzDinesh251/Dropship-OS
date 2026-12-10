@@ -151,7 +151,7 @@ _STYLE = (
     ".tab.on{background:#2b3157;color:#fff;border-color:#556}"
     ".day{margin:12px 0;border:1px solid #2a2e4a;border-radius:12px;padding:6px 12px}"
     ".day>summary{cursor:pointer;font-weight:600;padding:6px 0}"
-    ".rungroup{margin:10px 0}"
+    ".navrow{margin:2px 0 10px}.navrow a{margin-right:10px;color:#a5b4fc;text-decoration:none}.navrow a.on{color:#fff;font-weight:700}.report{margin:6px 0}.rungroup{margin:10px 0}"
     ".gthumb{width:100%;height:150px;object-fit:cover;border-radius:10px;background:#23263a;margin-bottom:6px}"
     ".thumb{width:74px;height:74px;object-fit:cover;border-radius:10px;float:left;"
     "margin:0 12px 8px 0;background:#262b33}"
@@ -195,22 +195,17 @@ _SCRIPT = (
     "if(d&&j&&j.panel_html){d.innerHTML=j.panel_html;"
     "d.scrollIntoView({behavior:'smooth',block:'start'})}else{location.reload()}}"
     "catch(e){location.reload()}}"
-    "function gFilter(){const rf=document.getElementById('gRun');"
-    "const rv=rf?rf.value:'';const sv=window.__gsrc||'';"
-    "document.querySelectorAll('#discGrid .gcard').forEach(c=>{"
-    "const ok=(!rv||c.dataset.run===rv)&&(!sv||(c.dataset.source||'').indexOf(sv)>=0);"
-    "c.style.display=ok?'':'none'});"
-    "document.querySelectorAll('#discGrid .rungroup,#discGrid .day').forEach(g=>{"
-    "const any=[].slice.call(g.querySelectorAll('.gcard'))"
-    ".some(c=>c.style.display!=='none');g.style.display=any?'':'none'})}"
-    "function gSrc(btn,src){window.__gsrc=src;"
-    "document.querySelectorAll('#gTabs .tab').forEach(b=>{b.classList.toggle('on',b===btn)});"
-    "gFilter()}"
-    "function pSrc(btn,src){"
-    "document.querySelectorAll('#pTabs .tab').forEach(b=>{b.classList.toggle('on',b===btn)});"
-    "document.querySelectorAll('#discPanelGrid .gcard').forEach(c=>{"
-    "c.style.display=(!src||(c.dataset.source||'').indexOf(src)>=0)?'':'none'})}"
-    "window.addEventListener('DOMContentLoaded',gFilter)"
+    'function gSrc(btn,src){pick(btn);window.__gsrc=src;gFilter();}'
+    'function gFilter(){const sel=document.getElementById("gRun");const run=sel?sel.value:"";'
+    'const src=window.__gsrc||"";const rep=src==="report";'
+    'document.querySelectorAll("#discGrid .gcard").forEach(el=>{el.hidden=rep||!!(run&&el.dataset.run!==run)||(!!src&&el.dataset.source!==src);});'
+    'document.querySelectorAll("#discGrid [data-role=report]").forEach(el=>{el.hidden=!rep||!!(run&&el.dataset.run!==run);});'
+    'document.querySelectorAll("#discGrid .rungroup").forEach(g=>{g.hidden=!Array.from(g.querySelectorAll(".gcard,[data-role=report]")).some(el=>!el.hidden);});'
+    'document.querySelectorAll("#discGrid details.day").forEach(d=>{d.hidden=!Array.from(d.querySelectorAll(".gcard,[data-role=report]")).some(el=>!el.hidden);});}'
+    'function pSrc(btn,src){pick(btn);const rep=src==="report";'
+    'const gr=document.getElementById("discPanelGrid"),rp=document.getElementById("discPanelReport");'
+    'if(rp){rp.hidden=!rep;}if(gr){gr.hidden=rep;gr.querySelectorAll(".gcard").forEach(el=>{el.hidden=!(el.dataset.source||"").includes(rep?"":src);});}}'
+    'window.addEventListener(&#39;DOMContentLoaded&#39;,gFilter)'
 )
 
 
@@ -668,9 +663,13 @@ def _disc_test_html(state: dict) -> str:
         "<p class=muted><b>Test path</b> — discovery + scoring only: no supplier sourcing, "
         "no review-store writes, no import/sync. Use it to judge discovery quality; the "
         "normal Run Research button above is unchanged.</p>"
-        + src_html
         + (
-            _tabs_html("pTabs", panel_src_keys, "pSrc")
+            f"<div id=discPanelReport hidden>{src_html}</div>"
+            if rows_html
+            else src_html
+        )
+        + (
+            _tabs_html("pTabs", panel_src_keys + (["report"] if src_html else []), "pSrc")
             + f"<div class=dgrid id=discPanelGrid>{''.join(rows_html)}</div>"
             if rows_html
             else "<p class=muted>No candidates returned.</p>"
@@ -705,6 +704,7 @@ _SRC_TAB_LABELS = {
     "pinterest": "Pinterest",
     "trends": "Google Trends",
     "reddit": "Reddit",
+    "report": "Report status",
 }
 
 
@@ -763,6 +763,58 @@ def _disc_card_html(c: dict) -> str:
     )
 
 
+def _saved_run_report_html(r: dict | None, rows: list) -> str:
+    """Status report for one saved run, reconstructed from its saved rows.
+
+    Exact per-source fetch counts are captured live only; here 'Raw items'
+    counts the rows kept + rejected that were saved for the run.
+    """
+    esc = html.escape
+    feed = str((r or {}).get("feed_mode") or "live")
+    actor = {
+        "mock": 'MOCK · discovery_mock_data.json {"mock": true}',
+        "demo": "DEMO · sample data",
+    }.get(feed, "LIVE · Apify actors")
+    by: dict = {}
+    for c in rows or []:
+        k = str(c.get("source_key") or "other")
+        d = by.setdefault(k, {"kept": 0, "rej": 0, "reasons": {}})
+        if str(c.get("row_status") or "kept") == "kept":
+            d["kept"] += 1
+        else:
+            d["rej"] += 1
+            reason = str((c.get("rejection_reasons") or ["?"])[0])
+            d["reasons"][reason] = d["reasons"].get(reason, 0) + 1
+    order = [k for k in _SRC_TAB_LABELS if k and k != "report"]
+    keys = sorted(by, key=lambda k: order.index(k) if k in order else 99)
+    trs = []
+    for k in keys:
+        d = by[k]
+        raw = d["kept"] + d["rej"]
+        reason_txt = ", ".join(
+            "%s ×%d" % (x, n) for x, n in list(d["reasons"].items())[:3]
+        )
+        if d["kept"]:
+            status = "<span class='chip ok'>ok</span>"
+            if d["rej"]:
+                status += " <span class=muted>— %d rejected: %s</span>" % (d["rej"], reason_txt)
+        elif d["rej"]:
+            status = "<span class='chip warn'>ok · empty</span>"
+            status += " <span class=muted>— all %d rows rejected: %s</span>" % (raw, reason_txt)
+        else:
+            status = "<span class='chip bad'>failed</span>"
+        trs.append(
+            "<tr><td>%s</td><td class=muted>%s</td><td>%d</td><td>%d</td><td>%s</td></tr>"
+            % (esc(_SRC_TAB_LABELS.get(k, k)), esc(actor), raw, d["kept"], status)
+        )
+    if not trs:
+        return "<p class=muted>No rows saved for this run.</p>"
+    return (
+        "<table><tr><th>Source</th><th>Actor + input</th><th>Raw items</th>"
+        "<th>Kept</th><th>Status</th></tr>" + "".join(trs) + "</table>"
+    )
+
+
 def _disc_grid_html(hist: dict) -> str:
     """B3 dashboard feature: saved discovery candidates grouped by DATE
     (earlier days collapsed, today / the latest run's date open), each date
@@ -794,6 +846,9 @@ def _disc_grid_html(hist: dict) -> str:
             if k and k not in tab_keys:
                 tab_keys.append(k)
 
+    if "report" not in tab_keys:
+        tab_keys.append("report")
+
     def _run_group(rid: str, r: dict | None, rows: list) -> str:
         meta = r or {}
         finished = str(meta.get("finished_at", "")) or "(unknown run)"
@@ -808,7 +863,10 @@ def _disc_grid_html(hist: dict) -> str:
             head = head.replace("</p>", " · <b>no saved items</b></p>")
         return (
             f"<div class=rungroup data-run='{esc(rid)}'>{head}"
-            f"<div class=dgrid>{cards}</div></div>"
+            f"<div class=dgrid>{cards}</div>"
+            f"<div class='report' data-role=report data-run='{esc(rid)}' hidden>"
+            + _saved_run_report_html(meta, rows)
+            + "</div></div>"
         )
 
     # date sections: newest first; the newest day (today or the last run's
@@ -857,32 +915,80 @@ def _disc_grid_html(hist: dict) -> str:
     )
 
 
-def dashboard_html(rows: list, notice: str | None = None, meta: dict | None = None, disc: dict | None = None, disc_hist: dict | None = None) -> str:
+_NAV_VIEWS = (
+    ("research", "Research"),
+    ("activity", "Activity"),
+    ("integrations", "Integrations &amp; config"),
+    ("approvals", "Approvals"),
+)
+
+
+def _nav_html(view: str) -> str:
+    links = []
+    for key, label in _NAV_VIEWS:
+        cls = "nav on" if key == view else "nav"
+        links.append(f"<a class='{cls}' href='?view={key}'>{label}</a>")
+    return "<p class=navrow>" + " ".join(links) + "</p>"
+
+
+def dashboard_html(
+    rows: list,
+    notice: str | None = None,
+    meta: dict | None = None,
+    disc: dict | None = None,
+    disc_hist: dict | None = None,
+    view: str = "research",
+) -> str:
+    """One console, several logical pages.
+
+    Research = header controls + stats + results (the main page); Activity =
+    pipeline log; Integrations & config = sources + environment tables;
+    Approvals = review queue. Nothing is removed — sections just live in
+    their own view.
+    """
     rows = rows or []
     meta = meta or {}
+    if view not in {k for k, _l in _NAV_VIEWS}:
+        view = "research"
     mode_chip = (
         "<span class='chip ok'>LIVE MODE</span>"
         if os.environ.get("APIFY_TOKEN")
         else "<span class='chip warn'>DEMO MODE — APIFY_TOKEN not set</span>"
     )
     note = f"<p class=muted>{html.escape(notice)}</p>" if notice else ""
-    body = (
-        "<h1>TrendScout <span class=muted>research console</span></h1>"
+    actions = (
         f"<p>{mode_chip} "
-        "<button onclick=\"post('/api/run',this)\">&#9654; Run Research</button>"
-        "<button class=warn onclick=\"post('/api/sync',this)\">&#10004; Sync approvals</button>"
+        "<button onclick='post(&#39;/api/run&#39;,this)'>&#9654; Run Research</button>"
+        "<button class=warn onclick='post(&#39;/api/sync&#39;,this)'>&#10004; Sync approvals</button>"
         "<label class=muted for=discLimit>&#129514; items/source</label> "
         "<select id=discLimit title='Max results per source'>"
         "<option>1</option><option selected>2</option><option>5</option>"
         "<option>10</option><option>20</option></select> "
-        "<button class=disc onclick=\"discTest(this)\">&#129514; Discovery-only test</button>"
-        "<button class=disc onclick=\"discTest(this,1)\">&#127916; Load Mock Data</button>"
+        "<button class=disc onclick='discTest(this)'>&#129514; Discovery-only test</button>"
+        "<button class=disc onclick='discTest(this,1)'>&#127916; Load Mock Data</button>"
         + run_selector_html(disc_hist)
-        + "<button class=sec onclick=\"post('/api/logout')\">Log out</button></p>"
-        f"{note}"
-        f"<div class=stats>{_stats_cards(rows, meta)}</div>"
-        + _activity_html(rows, meta)
-        + "<div class=card><h2>&#128752; Sources scanned</h2>"
+        + "<button class=sec onclick='post(&#39;/api/logout&#39;)'>Log out</button></p>"
+    )
+    compact = (
+        f"<p>{mode_chip} "
+        "<button class=sec onclick='post(&#39;/api/logout&#39;)'>Log out</button></p>"
+    )
+    def _sec(key: str, content: str) -> str:
+        hide = "" if key == view else " hidden"
+        return f"<div class=pgview id=pg-{key}{hide}>" + content + "</div>"
+
+    research = (
+        actions
+        + note
+        + f"<div class=stats>{_stats_cards(rows, meta)}</div>"
+        + "<div id=discpanel>"
+        + _disc_test_html(disc or {})
+        + "</div>"
+        + _disc_grid_html(disc_hist or {})
+    )
+    activity = _activity_html(rows, meta)
+    integrations = (
+        "<div class=card><h2>&#128752; Sources scanned</h2>"
         "<table><tr><th>Source</th><th>Tool</th><th>Status</th><th>In results</th></tr>"
         + _sources_rows_html(rows)
         + "</table></div>"
@@ -891,12 +997,16 @@ def dashboard_html(rows: list, notice: str | None = None, meta: dict | None = No
         "<table><tr><th>Group</th><th>Variable</th><th>Status</th></tr>"
         + _env_rows_html()
         + "</table></div>"
-        + "<div id=discpanel>"
-        + _disc_test_html(disc or {})
-        + "</div>"
-        + _disc_grid_html(disc_hist or {})
-        + "<h2>&#128203; Review queue</h2>"
-        + _review_cards(rows)
+    )
+    approvals = "<h2>&#128203; Review queue</h2>" + _review_cards(rows)
+    body = (
+        "<h1>TrendScout <span class=muted>research console</span></h1>"
+        + _nav_html(view)
+        + "<button class=sec onclick='post(&#39;/api/logout&#39;)'>Log out</button>"
+        + _sec("research", research)
+        + _sec("activity", activity)
+        + _sec("integrations", integrations)
+        + _sec("approvals", approvals)
     )
     return _page("TrendScout — Dashboard", body)
 
@@ -1170,8 +1280,12 @@ def handle(
                 }
             except Exception:
                 disc_hist = {"runs": [], "candidates": []}
+            _vv = headers.get("view") or ""
+            if not _vv:
+                _vv = (parse_qs(os.environ.get("QUERY_STRING") or "").get("view") or [""])[0]
+            view_v = (_vv[0] if isinstance(_vv, list) else str(_vv)) or "research"
             return 200, _html_headers(), dashboard_html(
-                rows, meta=meta, disc=disc, disc_hist=disc_hist
+                rows, meta=meta, disc=disc, disc_hist=disc_hist, view=view_v
             )
         return 200, _html_headers(), login_html()
 
@@ -1328,7 +1442,14 @@ class VercelHandler(BaseHTTPRequestHandler):  # pragma: no cover - exercised on 
             return
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else b""
-        status, headers, text = handle(method, self.route, dict(self.headers), body)
+        req = dict(self.headers)
+        try:
+            from urllib.parse import parse_qs as _pqs, urlparse as _up
+            for k, v in (_pqs(_up(self.path).query or "").items()):
+                req[k] = v
+        except Exception:
+            pass
+        status, headers, text = handle(method, self.route, req, body)
         data = text.encode()
         self.send_response(status)
         seen = set()
