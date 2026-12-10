@@ -103,6 +103,44 @@ def run_discovery_test(
     print(f"[disc-test] stage1 discovery: {len(raw_data)} raw rows")
     scored_data = stage2_score_and_dedupe(raw_data, cfg)
     print(f"[disc-test] stage2 scored candidates: {len(scored_data)}")
+    # Retain scoring-dropped rows as structured REJECTED candidates so no
+    # source tab is ever silently empty: every discovered row stays visible
+    # with a machine-readable reason (C-015: structured rejection reasons).
+    kept_urls = {
+        str(l.get("url") or "") for c in scored_data for l in (c.get("content_links") or [])
+    } | {
+        str(it.get("content_url") or "") for c in scored_data for it in (c.get("items") or [])
+    }
+    retained: list = []
+    for r in raw_data:
+        u = str(r.get("content_url") or "")
+        if u and u not in kept_urls:
+            name = r.get("product_name", "")
+            retained.append(
+                {
+                    "product_name": name,
+                    "title": name,
+                    "source_key": r.get("source_key", ""),
+                    "source_keys": [r.get("source_key", "")],
+                    "platforms": r.get("platforms") or [r.get("source_platform", "")],
+                    "keyword": r.get("keyword", ""),
+                    "content_links": [{"platform": r.get("source_platform", ""), "url": u}],
+                    "post_url": u,
+                    "product_url": r.get("product_url", ""),
+                    "thumbnail_image_url": r.get("thumbnail_image_url", ""),
+                    "thumbnail_url": r.get("thumbnail_image_url", ""),
+                    "engagement_metrics": r.get("engagement_metrics") or {},
+                    "engagement": r.get("engagement_metrics") or {},
+                    "scores": {},
+                    "score_breakdown": {},
+                    "score_total": "",
+                    "row_status": "rejected",
+                    "rejection_reasons": ["below_score_cutoff"],
+                }
+            )
+    if retained:
+        print(f"[disc-test] retained {len(retained)} scoring-rejected rows for review")
+    scored_data = scored_data + retained
     _persist_run(
         cfg,
         mode="test",

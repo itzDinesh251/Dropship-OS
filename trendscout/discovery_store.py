@@ -51,6 +51,15 @@ def candidate_row(run_id: str, c: dict) -> dict:
     """Scored candidate -> persistence row. Thumbnail travels as a URL
     string only; product_name is nullable on purpose."""
     scores = c.get("scores") or {}
+    breakdown = dict(scores)
+    # Structured row status rides in the jsonb score_breakdown (schema-safe:
+    # no DDL change needed) — renderers prefer top-level then this blob.
+    status = str(c.get("row_status") or "kept")
+    reasons = list(c.get("rejection_reasons") or [])
+    if status != "kept":
+        breakdown["_row_status"] = status
+    if reasons:
+        breakdown["_rejection_reasons"] = reasons
     return {
         "run_id": run_id,
         "candidate_id": str(c.get("id", "")),
@@ -67,7 +76,7 @@ def candidate_row(run_id: str, c: dict) -> dict:
         "platforms": list(c.get("platforms") or []),
         "engagement": dict(c.get("engagement_metrics") or {}),
         "score_total": float(scores.get("total") or 0.0),
-        "score_breakdown": dict(scores),
+        "score_breakdown": breakdown,
     }
 
 

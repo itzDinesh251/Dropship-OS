@@ -120,6 +120,8 @@ def _json_headers() -> dict:
 
 _STYLE = """
 *{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none!important}
+.gcard.rej{opacity:.72}
 :root{--bg:#0a0e17;--card:#121a2c;--line:rgba(255,255,255,.08);--line2:rgba(255,255,255,.15);--tx:#e9eefb;--mut:#93a0b8;--acc:#6d7cff;--acc2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#f87171}
 html{background:var(--bg)}
 body{font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--tx);background:radial-gradient(1100px 480px at 82% -12%,rgba(109,124,255,.17),transparent 60%),radial-gradient(860px 420px at -5% -5%,rgba(167,139,250,.10),transparent 55%),var(--bg);min-height:100vh;-webkit-font-smoothing:antialiased}
@@ -226,13 +228,13 @@ _SCRIPT = (
     'function gSrc(btn,src){pick(btn);window.__gsrc=src;gFilter();}'
     'function gFilter(){const sel=document.getElementById("gRun");const run=sel?sel.value:"";'
     'const src=window.__gsrc||"";const rep=src==="report";'
-    'document.querySelectorAll("#discGrid .gcard").forEach(el=>{el.hidden=rep||!!(run&&el.dataset.run!==run)||(!!src&&el.dataset.source!==src);});'
+    'document.querySelectorAll("#discGrid .gcard").forEach(el=>{el.hidden=rep||!!(run&&el.dataset.run!==run)||(!!src&&!(el.dataset.source||"").includes(src));});'
     'document.querySelectorAll("#discGrid [data-role=report]").forEach(el=>{el.hidden=!rep||!!(run&&el.dataset.run!==run);});'
     'document.querySelectorAll("#discGrid .rungroup").forEach(g=>{g.hidden=!Array.from(g.querySelectorAll(".gcard,[data-role=report]")).some(el=>!el.hidden);});'
-    'document.querySelectorAll("#discGrid details.day").forEach(d=>{d.hidden=!Array.from(d.querySelectorAll(".gcard,[data-role=report]")).some(el=>!el.hidden);});}'
+    'document.querySelectorAll("#discGrid details.day").forEach(d=>{d.hidden=!Array.from(d.querySelectorAll(".gcard,[data-role=report]")).some(el=>!el.hidden);});const ge=document.getElementById("gEmpty");if(ge){ge.hidden=Array.from(document.querySelectorAll("#discGrid .gcard,#discGrid [data-role=report]")).some(el=>!el.hidden);}}'
     'function pSrc(btn,src){pick(btn);const rep=src==="report";'
     'const gr=document.getElementById("discPanelGrid"),rp=document.getElementById("discPanelReport");'
-    'if(rp){rp.hidden=!rep;}if(gr){gr.hidden=rep;gr.querySelectorAll(".gcard").forEach(el=>{el.hidden=!(el.dataset.source||"").includes(rep?"":src);});const pe=document.getElementById("pEmpty");if(pe){pe.hidden=rep||Array.from(gr.querySelectorAll(".gcard")).some(el=>!el.hidden);}}}'
+    'if(rp){rp.hidden=!rep;}if(gr){gr.hidden=rep;gr.querySelectorAll(".gcard").forEach(el=>{el.hidden=rep||!(el.dataset.source||"").includes(src);});const pe=document.getElementById("pEmpty");if(pe){pe.hidden=rep||Array.from(gr.querySelectorAll(".gcard")).some(el=>!el.hidden);}}}'
     'window.addEventListener("DOMContentLoaded",gFilter)'
 )
 
@@ -614,6 +616,15 @@ def _disc_test_html(state: dict) -> str:
         src_tag = " ".join(str(x) for x in (c.get("source_keys") or [])) or str(
             c.get("source_key", "") or c.get("source_platform", "")
         )
+        _pscores = c.get("scores") or {}
+        _pstat = str(c.get("row_status") or _pscores.get("_row_status") or "kept")
+        _preasons = list(c.get("rejection_reasons") or _pscores.get("_rejection_reasons") or [])
+        rej_chip = (
+            "<span class='chip bad'>rejected</span> "
+            + (f"<span class=muted>{esc(str(_preasons[0]))} &nbsp;</span>" if _preasons else "")
+            if _pstat == "rejected"
+            else ""
+        )
         for k in str(src_tag).replace(" ", ",").split(","):
             k = k.strip()
             if k and k not in panel_src_keys:
@@ -622,7 +633,7 @@ def _disc_test_html(state: dict) -> str:
             f"<div class='card gcard' data-source='{esc(src_tag)}'>"
             + _thumb_html(c.get("thumbnail_image_url", ""), css="gthumb")
             + f"<h2>{esc(str(c.get('product_name', '')))}</h2>"
-            f"<div>{plats} <span class=muted>{esc(str(c.get('keyword', '')))}</span></div>"
+            f"<div>{rej_chip}{plats} <span class=muted>{esc(str(c.get('keyword', '')))}</span></div>"
             f"<div class=muted>score <b>{esc(str(s.get('total', '')))}</b>"
             f" · engagement growth {esc(str(s.get('engagement_growth_rate', '')))}"
             f" · cross-platform mentions {esc(str(s.get('cross_platform_mentions', '')))}"
@@ -768,6 +779,8 @@ def _disc_card_html(c: dict) -> str:
     score + breakdown, engagement line, View Post + View Store."""
     esc = html.escape
     scores = c.get("score_breakdown") or {}
+    row_status = str(c.get("row_status") or scores.get("_row_status") or "kept")
+    reasons = list(c.get("rejection_reasons") or scores.get("_rejection_reasons") or [])
     m = c.get("engagement") or {}
     plats = " ".join(
         f"<span class=chip>{esc(str(pg))}</span>" for pg in (c.get("platforms") or [])
@@ -784,11 +797,24 @@ def _disc_card_html(c: dict) -> str:
         if product_url.startswith("http")
         else ""
     )
+    src_tags = " ".join(str(x) for x in (c.get("source_keys") or [])) or str(
+        c.get("source_key", "")
+    )
+    rej_chip = (
+        "<span class='chip bad'>rejected</span> "
+        + (
+            f"<span class=muted>{esc(str(reasons[0]))} &nbsp;</span>"
+            if reasons
+            else ""
+        )
+        if row_status == "rejected"
+        else ""
+    )
     return (
-        f"<div class='card gcard' data-run='{esc(str(c.get('run_id', '')))}' "
-        f"data-source='{esc(str(c.get('source_key', '')))}'>"
+        f"<div class='card gcard{' rej' if rej_chip else ''}' data-run='{esc(str(c.get('run_id', '')))}' "
+        f"data-source='{esc(src_tags)}'>"
         + _thumb_html(c.get("thumbnail_url", ""), css="gthumb")
-        + f"<div>{plats} <span class=chip>{esc(str(c.get('source_key', '')))}</span></div>"
+        + f"<div>{rej_chip}{plats} <span class=chip>{esc(str(c.get('source_key', '')))}</span></div>"
         f"<h2>{esc(str(c.get('title') or c.get('product_name') or '(untitled)'))}</h2>"
         f"<div class=muted>score <b>{esc(str(c.get('score_total', '')))}</b>"
         f" · growth {esc(str(scores.get('engagement_growth_rate', '')))}"
@@ -820,11 +846,14 @@ def _saved_run_report_html(r: dict | None, rows: list) -> str:
     for c in rows or []:
         k = str(c.get("source_key") or "other")
         d = by.setdefault(k, {"kept": 0, "rej": 0, "reasons": {}})
-        if str(c.get("row_status") or "kept") == "kept":
+        _sb = c.get("score_breakdown") or c.get("scores") or {}
+        _st = str(c.get("row_status") or _sb.get("_row_status") or "kept")
+        _rj = list(c.get("rejection_reasons") or _sb.get("_rejection_reasons") or [])
+        if _st == "kept":
             d["kept"] += 1
         else:
             d["rej"] += 1
-            reason = str((c.get("rejection_reasons") or ["?"])[0])
+            reason = str((_rj or ["?"])[0])
             d["reasons"][reason] = d["reasons"].get(reason, 0) + 1
     order = [k for k in _SRC_TAB_LABELS if k and k != "report"]
     keys = sorted(by, key=lambda k: order.index(k) if k in order else 99)
@@ -952,7 +981,8 @@ def _disc_grid_html(hist: dict) -> str:
         "links fall back to a placeholder. Cards are grouped by date (earlier days "
         "collapsed) and listed per run.</p>"
         + _tabs_html("gTabs", tab_keys, "gSrc")
-        + f"<div id=discGrid>{body}</div></div>"
+        + f"<div id=discGrid>{body}</div>"
+        + "<p id=gEmpty class=muted hidden>No saved runs match this filter.</p></div>"
     )
 
 

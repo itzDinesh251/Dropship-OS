@@ -1150,3 +1150,39 @@ def test_all_tab_first_and_script_block_has_no_html_entities():
     grid = _disc_grid_html({"runs": [], "candidates": []})
     assert "gSrc(this,'')" in grid  # the All tab
     assert grid.index("gSrc(this,'')") < grid.index("gSrc(this,'tiktok')")  # first
+
+
+def test_mock_run_retains_scoring_rejected_rows_with_reasons():
+    """No row silently vanishes: scoring-dropped rows stay as structured
+    rejected cards (C-015) so every source tab has visible results."""
+    from trendscout.config import get_config
+    from trendscout.pipeline import run_discovery_test
+
+    cands = run_discovery_test(get_config(), item_limit=2, force_mock=True)
+    kept = [c for c in cands if (c.get("row_status") or "kept") == "kept"]
+    rej = [c for c in cands if c.get("row_status") == "rejected"]
+    assert kept and rej
+    assert all("below_score_cutoff" in (c.get("rejection_reasons") or []) for c in rej)
+    keys = {
+        str(k) for c in cands for k in (c.get("source_keys") or [c.get("source_key", "")])
+    }
+    assert {"tiktok", "meta-ads", "pinterest", "trends", "reddit"} <= keys
+
+
+def test_rejected_status_survives_persistence_round_trip():
+    from trendscout.discovery_store import candidate_row
+
+    row = candidate_row(
+        "run_x",
+        {
+            "product_name": "Ice Roller",
+            "source_key": "meta-ads",
+            "scores": {},
+            "row_status": "rejected",
+            "rejection_reasons": ["below_score_cutoff"],
+        },
+    )
+    assert row["score_breakdown"]["_row_status"] == "rejected"
+    assert row["score_breakdown"]["_rejection_reasons"] == ["below_score_cutoff"]
+    kept_row = candidate_row("run_x", {"product_name": "X", "scores": {"total": 80}})
+    assert "_row_status" not in kept_row["score_breakdown"]

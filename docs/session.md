@@ -29,7 +29,7 @@ buttons + All tab). All complete at `526307c`; nothing in progress.
 - `e135a88` — first session-end ritual (handover + durable context).
 - `526307c` — **fixed dead buttons/tabs** (HTML entities inside `<script>` killed all JS — test-locked), restored **All** as first tab, premium redesign (sticky glass topbar, deep-navy + indigo palette, hero, refined cards), new **Home** landing page (162 tests).
 - This update — populated `architecture.md`, `current-state.md`, `known-issues.md`, `project-profile.md`, `testing.md`, `interfaces-and-contracts.md`, `constraints.md` from repository evidence (templates were still unfilled).
-- Next commit — **fixed dead tab clicks** (missing `pick()` in `_SCRIPT` — same class as the entity bug; now behaviour-locked by `tests/test_js_behavior.py` running the real script in node), panel tabs always show the full source registry (All first + 5 sources + Report status), saved grid refreshes in-place after Load Mock Data (no reload), empty-tab hint.
+- Following commit — **results never vanish**: scoring-dropped rows now persist as structured rejected cards (`below_score_cutoff`) in the jsonb `score_breakdown` blob (schema-safe, no DDL), so every source tab shows its rows with reject badges + reasons; `[hidden]{display:none!important}` fixes the CSS override that kept cards visible in the Report tab; jsdom end-to-end flow suite verified all tab/report/restore flows. (missing `pick()` in `_SCRIPT` — same class as the entity bug; now behaviour-locked by `tests/test_js_behavior.py` running the real script in node), panel tabs always show the full source registry (All first + 5 sources + Report status), saved grid refreshes in-place after Load Mock Data (no reload), empty-tab hint.
 
 ## 4. Files changed
 
