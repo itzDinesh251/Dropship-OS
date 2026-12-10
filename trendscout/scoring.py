@@ -107,8 +107,11 @@ def score_products(
                 "product_name": p["canonical_name"],
                 "canonical_key": p["canonical_key"],
                 "platforms": p["platforms"],
+                "source_keys": p.get("source_keys") or [],
                 "content_links": p["content_links"],
                 "thumbnail_image_url": p["thumbnail_image_url"],
+                "thumbnail_candidates": p.get("thumbnail_candidates") or [],
+                "product_url": p.get("product_url") or "",
                 "engagement_metrics": p["engagement_metrics"],
                 "keyword": p.get("keyword") or "",
                 "scores": {

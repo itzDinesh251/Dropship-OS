@@ -16,7 +16,9 @@ import json
 import os
 
 from .redaction import redact_secrets
+import re
 import time
+from html import unescape
 
 from .apify import as_num, as_str, run_actor
 from .config import Config, get_config, pipeline_mode
@@ -102,21 +104,33 @@ _FB_AD_LIBRARY_URL = "https://www.facebook.com/ads/library/?id="
 
 
 def _fb_body_text(snap: dict) -> str:
-    """Ad copy from the creative snapshot. The output schema documents
-    `snapshot` as 'title, body, and media' but leaves inner properties open
-    ('other properties may be included'); body may be a dict with .text."""
+    """Ad copy from the creative snapshot (output schema: 'title, body, and
+    media'; body may be a dict with .text)."""
     body = snap.get("body")
     if isinstance(body, dict):
         return as_str(body.get("text") or body.get("description"))
     return as_str(body) or as_str(snap.get("text") or snap.get("description"))
 
 
-def _fb_thumb_candidates(snap: dict) -> list:
-    """Image + video-preview URLs from the snapshot creatives.
+def _fb_caption_text(snap: dict) -> str:
+    cap = snap.get("caption")
+    if isinstance(cap, dict):
+        return as_str(cap.get("text") or cap.get("description"))
+    return as_str(cap)
 
-    Field names per the actor's real output (see Bug-1 spec): images[]
-    carry original_image_url, videos[] carry video_preview_image_url; the
-    schema leaves snapshot open, so common spellings are accepted too."""
+
+def _url_from_text(text: str) -> str:
+    m = re.search(r"https?://[^\s\"'<>]+", text or "")
+    return m.group(0) if m else ""
+
+
+def _fb_thumb_candidates(snap: dict) -> list:
+    """Image + video-preview + card URLs from the snapshot creatives.
+
+    Field names verified against the actor's real output (2026-12):
+    images[].originalImageUrl (or resizedImageUrl), videos[].videoPreviewImageUrl,
+    cards[].originalImageUrl. The schema leaves snapshot open ('other properties
+    may be included'), so both camelCase and snake_case spellings are accepted."""
     cands: list = []
 
     def _add(v) -> None:
@@ -124,44 +138,56 @@ def _fb_thumb_candidates(snap: dict) -> list:
         if v and v not in cands:
             cands.append(v)
 
-    images = snap.get("images")
-    if isinstance(images, (dict, str)):
-        images = [images]
-    for img in images or []:
+    def _each(obj):
+        if isinstance(obj, (dict, str)):
+            obj = [obj]
+        return obj or []
+
+    for img in _each(snap.get("images")):
         if isinstance(img, str):
             _add(img)
         elif isinstance(img, dict):
             _add(
-                img.get("original_image_url")
-                or img.get("originalImageUrl")
+                img.get("originalImageUrl")
+                or img.get("original_image_url")
+                or img.get("resizedImageUrl")
                 or img.get("resized_image_url")
                 or img.get("url")
             )
-    videos = snap.get("videos")
-    if isinstance(videos, (dict, str)):
-        videos = [videos]
-    for vid in videos or []:
+    for vid in _each(snap.get("videos")):
         if isinstance(vid, str):
             _add(vid)
         elif isinstance(vid, dict):
             _add(
-                vid.get("video_preview_image_url")
-                or vid.get("videoPreviewImageUrl")
+                vid.get("videoPreviewImageUrl")
+                or vid.get("video_preview_image_url")
                 or vid.get("preview_image_url")
+            )
+    for card in _each(snap.get("cards")):
+        if isinstance(card, str):
+            _add(card)
+        elif isinstance(card, dict):
+            _add(
+                card.get("originalImageUrl")
+                or card.get("original_image_url")
+                or card.get("resizedImageUrl")
+                or card.get("resized_image_url")
+                or card.get("url")
             )
     return cands
 
 
 def _normalize_meta_ads_row(r: dict, platform: str, source_key: str) -> tuple:
     """Meta Ad Library rows are LIST-view metadata; the creative (ad copy,
-    media, destination link) lives in the nested `snapshot` object, which the
-    actor populates when per-ad detail fetching is enabled (input flag
-    `isDetailsPerAd`, verified in the actor's input schema 2026-12).
+    media, destination link) lives in the nested `snapshot` object, populated
+    when per-ad detail fetching is enabled (input flag `isDetailsPerAd`).
 
-    Relaxed validator (per spec): product name is NOT mandatory — keep rows
-    with (an image or video preview) AND (link_url or ad body text).
-    Display name: snapshot page name -> first line of ad body -> "Ad {id}".
+    Relaxed validator: product name is NOT mandatory — keep rows with (an
+    image or video preview) AND (link_url or ad body text).
+    Display name: snapshot title -> first line of ad body -> page name ->
+    "Meta Ad #{adArchiveID}".
     Post URL: snapshot link_url -> Ad Library URL built from the ad id.
+    Store URL: snapshot linkUrl (or a URL inside caption).
     Platform tag: publisher platforms as-is (Instagram placements come from
     this same source)."""
     snap = r.get("snapshot")
@@ -169,22 +195,30 @@ def _normalize_meta_ads_row(r: dict, platform: str, source_key: str) -> tuple:
         snap = {}
     ad_id = as_str(r.get("adArchiveID") or r.get("adArchiveId") or r.get("adId"))
     body_text = _fb_body_text(snap)
+    caption_text = _fb_caption_text(snap)
     link_url = as_str(
         snap.get("link_url") or snap.get("linkUrl") or r.get("link_url") or r.get("linkUrl")
     )
     thumbs = _fb_thumb_candidates(snap)
     if not thumbs:
         return None, "no_creative"
-    if not link_url and not body_text:
-        return None, "no_link_or_ad_copy"
+    if not link_url and not body_text and not caption_text:
+        return None, "no_link_or_ad_copy"  # keep rule: creative AND (link | ad copy)
     post_url = link_url or (f"{_FB_AD_LIBRARY_URL}{ad_id}" if ad_id else "")
     if not post_url:
         return None, "no_post_url"
-    name = as_str(snap.get("page_name") or snap.get("pageName") or r.get("pageName"))
+    product_url = (
+        as_str(snap.get("linkUrl") or snap.get("link_url"))
+        or _url_from_text(caption_text)
+        or as_str(r.get("linkUrl") or r.get("link_url"))
+    )
+    name = as_str(snap.get("title") or snap.get("page_name") or snap.get("pageName"))
     if not name and body_text:
         name = body_text.strip().splitlines()[0][:120]
     if not name:
-        name = f"Ad {ad_id}" if ad_id else ""
+        name = as_str(r.get("pageName"))
+    if not name:
+        name = f"Meta Ad #{ad_id}" if ad_id else ""
     plat_field = (
         snap.get("publisher_platforms")
         or r.get("publisherPlatform")
@@ -202,6 +236,7 @@ def _normalize_meta_ads_row(r: dict, platform: str, source_key: str) -> tuple:
         "source_platform": platform,
         "source_key": source_key,
         "content_url": post_url,
+        "product_url": product_url,
         "platforms": platforms,
         "engagement_metrics": {
             "views": 0,
@@ -221,79 +256,106 @@ def _normalize_meta_ads_row(r: dict, platform: str, source_key: str) -> tuple:
     }, None
 
 
+def _looks_like_image(url) -> bool:
+    u = str(url or "").lower().split("?")[0]
+    return any(u.endswith(ext) for ext in (".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif"))
+
+
+def _oembed_thumb(src: dict) -> str:
+    media = src.get("media") if isinstance(src.get("media"), dict) else {}
+    oembed = media.get("oembed") if isinstance(media.get("oembed"), dict) else {}
+    return as_str(oembed.get("thumbnail_url"))
+
+
 def _normalize_row_ex(r: dict, platform: str, source_key: str) -> tuple:
     """Normalize one raw actor row -> (row | None, reject_reason | None).
 
     Every rejection carries a structured reason code (surfaced per source in
-    the status table), never just a log line."""
+    the status table), never just a log line. Some actors nest post fields
+    (e.g. Reddit's post object) — top-level keys win."""
     if source_key == "meta-ads":
         return _normalize_meta_ads_row(r, platform, source_key)
+    post = r.get("post") if isinstance(r.get("post"), dict) else {}
+    src = {**post, **r}
     name = as_str(
-        r.get("product_name")
-        or r.get("title")
-        or r.get("productName")
-        or r.get("desc")
-        or r.get("caption")
-        or r.get("headline")
-        or r.get("postTitle")
-        or r.get("pageName")
-        or r.get("text")
-        or r.get("query")
+        src.get("product_name")
+        or src.get("title")
+        or src.get("productName")
+        or src.get("desc")
+        or src.get("caption")
+        or src.get("headline")
+        or src.get("postTitle")
+        or src.get("pageName")
+        or src.get("text")
+        or src.get("query")
     )
     url = as_str(
-        r.get("content_url")
-        or r.get("url")
-        or r.get("link")
-        or r.get("video_url")
-        or r.get("productUrl")
-        or r.get("webVideoUrl")
-        or r.get("shareUrl")
-        or r.get("postUrl")
-        or r.get("permalink")
-        or r.get("postLink")
-        or r.get("adLinkUrl")
-        or r.get("adSnapshotUrl")
-        or r.get("linkUrl")
-        or r.get("landingPageUrl")
-        or r.get("sourceUrl")
+        src.get("content_url")
+        or src.get("url")
+        or src.get("link")
+        or src.get("video_url")
+        or src.get("productUrl")
+        or src.get("webVideoUrl")
+        or src.get("shareUrl")
+        or src.get("postUrl")
+        or src.get("permalink")
+        or src.get("postLink")
+        or src.get("adLinkUrl")
+        or src.get("adSnapshotUrl")
+        or src.get("linkUrl")
+        or src.get("landingPageUrl")
+        or src.get("sourceUrl")
     )
     if not name or not url:
         return None, "missing_name_or_url"
-    now = time.time()
     thumb = as_str(
-        r.get("thumbnail_image_url")
-        or r.get("thumbnailUrl")
-        or r.get("imageUrl")
-        or r.get("cover")
+        src.get("thumbnail_image_url")
+        or src.get("thumbnailUrl")
+        or src.get("imageUrl")
+        or src.get("cover")
+        or src.get("thumbnail")
+        or (src.get("url") if _looks_like_image(src.get("url")) else "")
+        or _oembed_thumb(src)
     )
+    thumb = unescape(thumb) if thumb else ""  # Reddit thumbs carry &amp; entities
+    now = time.time()
     row = {
-        "id": as_str(r.get("id") or f"{source_key}:{url}"),
+        "id": as_str(src.get("id") or f"{source_key}:{url}"),
         "product_name": name,
         "source_platform": platform,
         "source_key": source_key,
         "content_url": url,
+        "product_url": as_str(src.get("productUrl") or src.get("product_url") or src.get("storeUrl")),
         "engagement_metrics": {
-            "views": as_num(r.get("views") or r.get("playCount") or r.get("videoPlayCount")),
+            "views": as_num(src.get("views") or src.get("playCount") or src.get("videoPlayCount")),
             "likes": as_num(
-                r.get("likes") or r.get("diggCount") or r.get("upVotes") or r.get("ups")
-                or r.get("saves") or r.get("reactions")
+                src.get("likes")
+                or src.get("diggCount")
+                or src.get("upVotes")
+                or src.get("ups")
+                or src.get("saves")
+                or src.get("reactions")
+                or src.get("score")
             ),
             "comments": as_num(
-                r.get("comments") or r.get("commentCount") or r.get("numberOfComments")
-                or r.get("commentsCount")
+                src.get("comments")
+                or src.get("commentCount")
+                or src.get("numberOfComments")
+                or src.get("commentsCount")
+                or src.get("numComments")
             ),
             "shares": as_num(
-                r.get("shares") or r.get("shareCount") or r.get("repin_count") or r.get("repins")
+                src.get("shares") or src.get("shareCount") or src.get("repin_count") or src.get("repins")
             ),
             "sold_count": as_num(
-                r.get("soldCount") or r.get("sold") or r.get("sales")
-                or r.get("itemsSold") or r.get("totalSold") or r.get("salesVolume")
+                src.get("soldCount") or src.get("sold") or src.get("sales")
+                or src.get("itemsSold") or src.get("totalSold") or src.get("salesVolume")
             ),
         },
         "thumbnail_image_url": thumb,
         "thumbnail_candidates": [thumb] if thumb else [],
-        "seller_info": as_str(r.get("seller_info") or r.get("authorName") or r.get("author")),
-        "keyword": as_str(r.get("keyword")),
+        "seller_info": as_str(src.get("seller_info") or src.get("authorName") or src.get("author")),
+        "keyword": as_str(src.get("keyword")),
         "date_scraped": now,
         "date_first_seen": now,
         "image_hash": None,
@@ -343,6 +405,23 @@ def _limited_input(run_input: dict, item_limit: int | None) -> dict:
     return out
 
 
+def _effective_item_limit(effective_input: dict, item_limit: int | None) -> int:
+    """Our own per-source item cap, enforced in the pipeline immediately
+    after fetching for EVERY source. Actor params are a cost optimization;
+    this slice is the correctness guarantee (an actor can balloon items —
+    e.g. Reddit comments arriving as dataset rows)."""
+    vals = []
+    for key in _LIMIT_KEYS:
+        if key in effective_input:
+            try:
+                vals.append(int(effective_input[key]))
+            except (TypeError, ValueError):
+                pass
+    if vals:
+        return max(1, min(vals))
+    return max(1, int(item_limit)) if item_limit else 100
+
+
 def stage1_discover_trends(cfg: Config | None = None, item_limit: int | None = None) -> list:
     """Return Raw_Trend_Feed rows. Plain function — any trigger can call it.
 
@@ -370,6 +449,8 @@ def stage1_discover_trends(cfg: Config | None = None, item_limit: int | None = N
                 "kept": len(raw),
                 "sample_keys": [],
                 "error": "",
+                "rejection_reasons": [],
+                "status": "ok" if raw else "ok_empty",
             }
         ]
     else:
@@ -391,10 +472,14 @@ def stage1_discover_trends(cfg: Config | None = None, item_limit: int | None = N
             }
             if not actor:
                 entry["error"] = "no actor configured"
+                entry["status"] = "failed"
                 status_rows.append(entry)
                 continue
             try:
                 items = run_actor(cfg.apify_token, actor, effective_input)
+                # Actor caps are a cost optimization; OUR slice is the
+                # correctness guarantee (applies to every source, always).
+                items = items[: _effective_item_limit(effective_input, item_limit)]
                 entry["raw"] = len(items)
                 if items:
                     first = items[0] if isinstance(items[0], dict) else {}
@@ -416,6 +501,20 @@ def stage1_discover_trends(cfg: Config | None = None, item_limit: int | None = N
                 # NEVER mix synthetic rows into a live feed — record and move on.
                 entry["error"] = redact_secrets(str(err))[:300]
                 print(f"[stage1] {key}: {entry['error']}")
+            # Bug-3 status semantics: ok (fetched AND >=1 kept), ok_empty
+            # (fetched fine, everything rejected — carries rejection_reasons),
+            # failed (actor error / zero rows / timeout, with error detail).
+            if entry["error"]:
+                entry["status"] = "failed"
+            elif not entry["raw"]:
+                entry["status"] = "failed"
+                entry["error"] = "no rows returned"
+            elif entry["kept"]:
+                entry["status"] = "ok"
+            else:
+                entry["status"] = "ok_empty"
+                if not entry["rejection_reasons"]:
+                    entry["rejection_reasons"] = [{"reason": "unknown", "count": entry["raw"]}]
             status_rows.append(entry)
     global LAST_SOURCE_STATUS
     LAST_SOURCE_STATUS = status_rows

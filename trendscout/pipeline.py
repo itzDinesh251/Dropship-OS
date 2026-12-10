@@ -6,12 +6,58 @@ from __future__ import annotations
 
 import datetime
 
-from .config import Config, get_config
+from .config import Config, get_config, pipeline_mode
 from .sheets import build_writer
 from .stage1_discover import stage1_discover_trends
 from .stage2_score import stage2_score_and_dedupe
 from .stage3_source import stage3_find_suppliers
 from .stage4_review import stage4_write_to_review_sheet
+
+
+def _overall_status(sources: list, candidate_count: int) -> str:
+    if candidate_count > 0:
+        return "ok"
+    if any(s.get("status") in ("ok", "ok_empty") for s in sources):
+        return "ok_empty"
+    return "failed"
+
+
+def _persist_run(cfg: Config, mode: str, limit_per_source, candidates: list | None) -> None:
+    """Record the run in the discovery store. Best-effort — NEVER fails the run.
+
+    mode='live'  (Run Research): run row + candidate rows.
+    mode='test'  (Discovery-only test): run row ONLY — the test path writes
+    nothing to the candidate store (B4 decision, 2026-12)."""
+    try:
+        import time
+        import uuid
+
+        from . import discovery_store
+        from .stage1_discover import LAST_SOURCE_STATUS
+        from .redaction import redact_secrets
+
+        sources = list(LAST_SOURCE_STATUS)
+        count = len(candidates or [])
+        run_id = f"run_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        store = discovery_store.get_store(cfg)
+        store.save_run(
+            {
+                "id": run_id,
+                "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "mode": mode,
+                "feed_mode": pipeline_mode(cfg),
+                "status": _overall_status(sources, count),
+                "limit_per_source": limit_per_source,
+                "candidate_count": count,
+                "sources": sources,
+            }
+        )
+        if mode == "live" and candidates:
+            store.save_candidates(
+                run_id, [discovery_store.candidate_row(run_id, c) for c in candidates]
+            )
+    except Exception as err:  # persistence is a feature, never a failure mode
+        print(f"[discovery-store] persistence skipped: {redact_secrets(str(err))[:200]}")
 
 
 def run_pipeline(cfg: Config | None = None, writer=None, dry_run: bool = False) -> tuple[str, list]:
@@ -25,6 +71,7 @@ def run_pipeline(cfg: Config | None = None, writer=None, dry_run: bool = False) 
     print(f"[stage1] discovery: {len(raw_data)} raw rows")
     scored_data = stage2_score_and_dedupe(raw_data, cfg)
     print(f"[stage2] scored candidates: {len(scored_data)}")
+    _persist_run(cfg, mode="live", limit_per_source=None, candidates=scored_data)
     enriched_data = stage3_find_suppliers(scored_data, cfg)
     print(f"[stage3] suppliers attached: {sum(len(c['suppliers']) for c in enriched_data)}")
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
@@ -40,10 +87,13 @@ def run_discovery_test(cfg: Config | None = None, item_limit: int | None = None)
     writes); it can never trigger imports or syncs. Used by the dashboard's
     clearly labeled "Discovery-only test" button for judging discovery quality.
     item_limit caps results per source (the dashboard's items/source dropdown).
+    Records its run row for the dashboard history but writes NOTHING to the
+    candidate store.
     """
     cfg = cfg or get_config()
     raw_data = stage1_discover_trends(cfg, item_limit=item_limit)
     print(f"[disc-test] stage1 discovery: {len(raw_data)} raw rows")
     scored_data = stage2_score_and_dedupe(raw_data, cfg)
     print(f"[disc-test] stage2 scored candidates: {len(scored_data)}")
+    _persist_run(cfg, mode="test", limit_per_source=item_limit, candidates=None)
     return scored_data

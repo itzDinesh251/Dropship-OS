@@ -143,6 +143,8 @@ _STYLE = (
     ".bar{height:8px;background:#262b33;border-radius:99px;overflow:hidden;max-width:170px;margin:6px 0}"
     ".bar>i{display:block;height:100%;background:linear-gradient(90deg,#34d399,#a3e635)}"
     ".dot{margin-right:4px}.dot.on{color:#4ade80}.dot.off{color:#6b7280}"
+    ".dgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}"
+    ".gthumb{width:100%;height:150px;object-fit:cover;border-radius:10px;background:#23263a;margin-bottom:6px}"
     ".thumb{width:74px;height:74px;object-fit:cover;border-radius:10px;float:left;"
     "margin:0 12px 8px 0;background:#262b33}"
     ".pf{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start}"
@@ -185,6 +187,12 @@ _SCRIPT = (
     "if(d&&j&&j.panel_html){d.innerHTML=j.panel_html;"
     "d.scrollIntoView({behavior:'smooth',block:'start'})}else{location.reload()}}"
     "catch(e){location.reload()}}"
+    "function gridFilter(){const rf=document.getElementById('gRun');"
+    "const sf=document.getElementById('gSource');const rv=rf?rf.value:'';"
+    "const sv=sf?sf.value:'';"
+    "document.querySelectorAll('#discGrid .gcard').forEach(c=>{"
+    "const ok=(!rv||c.dataset.run===rv)&&(!sv||(c.dataset.source||'').includes(sv));"
+    "c.style.display=ok?'':'none'})}"
 )
 
 
@@ -438,7 +446,7 @@ def _review_cards(rows: list) -> str:
                 f" &middot; {esc(str(r.get(f'supplier_{n}_sold', '')))} sold</div>"
             )
         thumb = str(r.get("thumbnail_image_url", "") or "").strip()
-        img = f"<img class=thumb src='{esc(thumb)}' alt='' loading=lazy>" if thumb.startswith("http") else ""
+        img = _thumb_html(thumb)
         imp = r.get("Import_Status", "")
         head = (
             "<div class=card>"
@@ -465,6 +473,31 @@ def _review_cards(rows: list) -> str:
         if cards
         else "<div class=card><p class=muted>No results yet — tap <b>Run Research</b>. "
         "The panels above show sources and configuration in the meantime.</p></div>"
+    )
+
+
+_PLACEHOLDER = (
+    "data:image/svg+xml;utf8,"
+    "%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='160'%3E"
+    "%3Crect width='240' height='160' fill='%2323263a'/%3E"
+    "%3Ctext x='50%25' y='50%25' font-size='13' fill='%239aa'%3Eimage unavailable%3C/text%3E"
+    "%3C/svg%3E"
+)
+
+
+def _thumb_html(url: str, css: str = "thumb") -> str:
+    """Lazy, anti-hotlink-hardened thumbnail with placeholder fallback.
+
+    ``referrerpolicy=no-referrer`` defeats CDN hotlink 403s (TikTok/Meta);
+    ``onerror`` swaps in the placeholder for broken or expired signed URLs.
+    Only the URL string is ever stored — never image bytes."""
+    u = str(url or "").strip()
+    if not u.startswith("http"):
+        u = _PLACEHOLDER
+    esc_attr = html.escape
+    return (
+        f"<img class={css} src='{esc_attr(u)}' alt='' loading=lazy referrerpolicy=no-referrer "
+        f"onerror=\"this.onerror=null;this.src='{_PLACEHOLDER}'\">"
     )
 
 
@@ -512,8 +545,13 @@ def _disc_test_html(state: dict) -> str:
         link_html = []
         for i, l in enumerate(links):
             url = esc(str(l.get("url", "")))
-            label = "&#9654; original post" if i == 0 else f"{esc(str(l.get('platform', '')))} post"
+            label = "&#9654; View Post" if i == 0 else f"{esc(str(l.get('platform', '')))} post"
             link_html.append(f"<a href='{url}' target=_blank rel=noopener>{label}</a>")
+        product_url = str(c.get("product_url", "") or "")
+        if product_url.startswith("http"):
+            link_html.append(
+                f"<a href='{esc(product_url)}' target=_blank rel=noopener>&#128722; View Store</a>"
+            )
         m = c.get("engagement_metrics") or {}
         s = c.get("scores") or {}
         plats = " ".join(
@@ -521,7 +559,8 @@ def _disc_test_html(state: dict) -> str:
         )
         rows_html.append(
             "<div class=card>"
-            f"<h2>{esc(str(c.get('product_name', '')))}</h2>"
+            + _thumb_html(c.get("thumbnail_image_url", ""), css="gthumb")
+            + f"<h2>{esc(str(c.get('product_name', '')))}</h2>"
             f"<div>{plats} <span class=muted>{esc(str(c.get('keyword', '')))}</span></div>"
             f"<div class=muted>score <b>{esc(str(s.get('total', '')))}</b>"
             f" · engagement growth {esc(str(s.get('engagement_growth_rate', '')))}"
@@ -541,6 +580,7 @@ def _disc_test_html(state: dict) -> str:
         trs = []
         for s in src_rows:
             err = str(s.get("error") or "")
+            st = str(s.get("status") or "")
             rej = s.get("rejection_reasons") or []
             rej_total = sum(int(x.get("count", 0)) or 0 for x in rej)
 
@@ -550,29 +590,38 @@ def _disc_test_html(state: dict) -> str:
                     for x in rej[:4]
                 )
 
-            if err:
-                status = f"<span class=chip warn>error</span> {esc(err)}"
-            elif s.get("raw"):
+            if not st:  # states saved before Bug 3 — derive best-effort
+                if err:
+                    st = "failed"
+                elif s.get("kept"):
+                    st = "ok"
+                elif s.get("raw"):
+                    st = "ok_empty"
+                else:
+                    st = "failed"
+            if st == "failed":
+                status = f"<span class=chip bad>failed</span> {esc(err)}"
+            elif st == "ok_empty":
+                status = "<span class='chip warn'>ok · empty</span>"
+                if rej:
+                    status += (
+                        f" <span class=muted>— all {esc(str(s.get('raw', 0)))} rows"
+                        f" rejected: {_rej_parts()}</span>"
+                    )
+                else:
+                    keys = ", ".join(str(k) for k in (s.get("sample_keys") or [])[:12])
+                    status += (
+                        f" <span class=muted>— all {esc(str(s.get('raw', 0)))} rows rejected"
+                        + (f" — first item keys: {esc(keys)}" if keys else "")
+                        + "</span>"
+                    )
+            else:
                 status = "<span class='chip ok'>ok</span>"
-                if not s.get("kept"):
-                    if rej:
-                        status += (
-                            f" <span class=muted>— all {esc(str(s.get('raw')))} rows"
-                            f" rejected: {_rej_parts()}</span>"
-                        )
-                    else:
-                        keys = ", ".join(str(k) for k in (s.get("sample_keys") or [])[:12])
-                        status += (
-                            f" <span class=muted>all {esc(str(s.get('raw')))} rows lacked a product"
-                            f" name or post URL — first item keys: {esc(keys)}</span>"
-                        )
-                elif rej_total:
+                if rej_total:
                     status += (
                         f" <span class=muted>— {esc(str(rej_total))} rejected:"
                         f" {_rej_parts()}</span>"
                     )
-            else:
-                status = "<span class=chip warn>0 items returned</span>"
             inp = esc(json.dumps(s.get("input") or {}, sort_keys=True))
             trs.append(
                 "<tr>"
@@ -604,7 +653,85 @@ def _disc_test_html(state: dict) -> str:
     )
 
 
-def dashboard_html(rows: list, notice: str | None = None, meta: dict | None = None, disc: dict | None = None) -> str:
+def _disc_grid_html(hist: dict) -> str:
+    """B3 dashboard feature: saved discovery candidates as a score-sorted
+    card grid — lazy thumbnails with placeholder fallback, platform/source
+    tags, score breakdown, engagement line, View Post + View Store links,
+    and filters by run and source. Thumbnails are direct CDN URL strings
+    (decision 2026-12: no file cache, no hotlinked bytes in the DB)."""
+    esc = html.escape
+    runs = hist.get("runs") or []
+    candidates = sorted(
+        hist.get("candidates") or [], key=lambda c: -(float(c.get("score_total") or 0))
+    )
+    run_opts = ["<option value=''>all runs</option>"]
+    for r in runs:
+        rid = esc(str(r.get("id", "")))
+        label = (
+            f"{esc(str(r.get('finished_at', '')))} · {esc(str(r.get('mode', '')))}"
+            f" · {esc(str(r.get('status', '')))}"
+        )
+        run_opts.append(f"<option value='{rid}'>{label}</option>")
+    src_keys = sorted({str(c.get("source_key", "")) for c in candidates if c.get("source_key")})
+    src_opts = ["<option value=''>all sources</option>"]
+    src_opts += [f"<option value='{esc(k)}'>{esc(k)}</option>" for k in src_keys]
+    cards = []
+    for c in candidates[:60]:
+        scores = c.get("score_breakdown") or {}
+        m = c.get("engagement") or {}
+        plats = " ".join(
+            f"<span class=chip>{esc(str(pg))}</span>" for pg in (c.get("platforms") or [])
+        )
+        post_url = str(c.get("post_url", "") or "")
+        product_url = str(c.get("product_url", "") or "")
+        post_a = (
+            f"<a href='{esc(post_url)}' target=_blank rel=noopener>&#9654; View Post</a>"
+            if post_url.startswith("http")
+            else ""
+        )
+        store_a = (
+            f"<a href='{esc(product_url)}' target=_blank rel=noopener>&#128722; View Store</a>"
+            if product_url.startswith("http")
+            else ""
+        )
+        cards.append(
+            f"<div class='card gcard' data-run='{esc(str(c.get('run_id', '')))}' "
+            f"data-source='{esc(str(c.get('source_key', '')))}'>"
+            + _thumb_html(c.get("thumbnail_url", ""), css="gthumb")
+            + f"<div>{plats} <span class=chip>{esc(str(c.get('source_key', '')))}</span></div>"
+            f"<h2>{esc(str(c.get('title') or c.get('product_name') or '(untitled)'))}</h2>"
+            f"<div class=muted>score <b>{esc(str(c.get('score_total', '')))}</b>"
+            f" · growth {esc(str(scores.get('engagement_growth_rate', '')))}"
+            f" · cross-platform {esc(str(scores.get('cross_platform_mentions', '')))}"
+            f" · trends {esc(str(scores.get('google_trends_momentum', '')))}</div>"
+            f"<div class=muted>&#128065; {esc(_fmt_n(m.get('views')))} views"
+            f" · &#10084; {esc(_fmt_n(m.get('likes')))} likes"
+            f" · &#128172; {esc(_fmt_n(m.get('comments')))} comments"
+            f" · &#8599; {esc(_fmt_n(m.get('shares')))} shares"
+            f" · &#128722; {esc(_fmt_n(m.get('sold_count')))} sold</div>"
+            f"<p>{' · '.join(x for x in (post_a, store_a) if x) or '<span class=muted>no links</span>'}</p>"
+            "</div>"
+        )
+    body = "".join(cards) or (
+        "<p class=muted>No saved candidates yet — run <b>Run Research</b>. "
+        "(Live runs persist here; the Discovery-only test writes nothing to "
+        "the candidate store.)</p>"
+    )
+    return (
+        "<div class=card><h2>&#128202; Discovery results "
+        "<span class=muted>(saved runs)</span></h2>"
+        "<p class=muted>Thumbnails load lazily from source CDNs; broken or expired "
+        "links fall back to a placeholder. Filter by run and source:</p>"
+        "<p class=muted>Run <select id=gRun onchange=gridFilter()>"
+        + "".join(run_opts)
+        + "</select> Source <select id=gSource onchange=gridFilter()>"
+        + "".join(src_opts)
+        + "</select></p>"
+        f"<div class=dgrid id=discGrid>{body}</div></div>"
+    )
+
+
+def dashboard_html(rows: list, notice: str | None = None, meta: dict | None = None, disc: dict | None = None, disc_hist: dict | None = None) -> str:
     rows = rows or []
     meta = meta or {}
     mode_chip = (
@@ -639,6 +766,7 @@ def dashboard_html(rows: list, notice: str | None = None, meta: dict | None = No
         + "<div id=discpanel>"
         + _disc_test_html(disc or {})
         + "</div>"
+        + _disc_grid_html(disc_hist or {})
         + "<h2>&#128203; Review queue</h2>"
         + _review_cards(rows)
     )
@@ -903,7 +1031,20 @@ def handle(
                     disc = _load_disc_test(data_dir)
             except Exception:
                 disc = {}
-            return 200, _html_headers(), dashboard_html(rows, meta=meta, disc=disc)
+            disc_hist: dict = {"runs": [], "candidates": []}
+            try:
+                from .discovery_store import get_store
+
+                _store = get_store()
+                disc_hist = {
+                    "runs": _store.load_runs(25),
+                    "candidates": _store.load_candidates(limit=200),
+                }
+            except Exception:
+                disc_hist = {"runs": [], "candidates": []}
+            return 200, _html_headers(), dashboard_html(
+                rows, meta=meta, disc=disc, disc_hist=disc_hist
+            )
         return 200, _html_headers(), login_html()
 
     # ── every action endpoint requires a valid session (server-side gate) ──

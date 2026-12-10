@@ -365,7 +365,7 @@ def test_meta_ads_snapshot_normalization():
         "Meta Ads",
         "meta-ads",
     )
-    assert row3["product_name"] == "Ad 222"
+    assert row3["product_name"] == "Meta Ad #222"
 
     # Structured rejection reasons (never silent drops).
     assert _normalize_row_ex(
@@ -446,3 +446,332 @@ def test_panel_shows_structured_rejection_reasons(tmp_path, monkeypatch):
         }
     )
     assert "no_creative" in html and "rejected" in html
+
+
+def test_fb_title_priority_product_url_and_meta_ad_fallback():
+    from trendscout.stage1_discover import _normalize_row_ex
+
+    row, _ = _normalize_row_ex(
+        {
+            "adArchiveID": "777",
+            "pageName": "Page Name",
+            "snapshot": {
+                "title": "Snapshot Title",
+                "body": {"text": "Body first line\nmore"},
+                "link_url": "https://shop.example.com/p",
+                "linkUrl": "https://shop.example.com/store",
+                "images": [{"originalImageUrl": "https://cdn.example.com/i.jpg"}],
+            },
+        },
+        "Meta Ads",
+        "meta-ads",
+    )
+    assert row["product_name"] == "Snapshot Title"  # snapshot.title wins
+    assert row["product_url"] == "https://shop.example.com/store"  # store: snapshot.linkUrl
+    assert row["content_url"] == "https://shop.example.com/p"  # post: link_url first
+
+    row2, _ = _normalize_row_ex(
+        {
+            "adArchiveId": "888",
+            "snapshot": {
+                "caption": "Get it here: https://shop.example.com/from-caption",
+                "cards": [{"originalImageUrl": "https://cdn.example.com/c.jpg"}],
+            },
+        },
+        "Meta Ads",
+        "meta-ads",
+    )
+    assert row2["product_name"] == "Meta Ad #888"  # last-resort name
+    assert row2["product_url"] == "https://shop.example.com/from-caption"
+    assert row2["thumbnail_image_url"] == "https://cdn.example.com/c.jpg"  # cards[0]
+
+
+def test_fb_thumb_spellings_images_videos():
+    from trendscout.stage1_discover import _normalize_row_ex
+
+    row, _ = _normalize_row_ex(
+        {
+            "adArchiveID": "9",
+            "snapshot": {
+                "body": {"text": "x"},
+                "images": [{"resizedImageUrl": "https://cdn.example.com/r.jpg"}],
+                "videos": [{"videoPreviewImageUrl": "https://cdn.example.com/v.jpg"}],
+            },
+        },
+        "Meta Ads",
+        "meta-ads",
+    )
+    assert row["thumbnail_candidates"] == [
+        "https://cdn.example.com/r.jpg",
+        "https://cdn.example.com/v.jpg",
+    ]
+
+
+def test_reddit_engagement_and_thumbnail_mapping():
+    from trendscout.stage1_discover import _normalize_row_ex
+
+    row, _ = _normalize_row_ex(
+        {
+            "postTitle": "Cool gadget post",
+            "permalink": "https://www.reddit.com/r/x/comments/1",
+            "post": {"score": 512, "numberOfComments": 33},
+            "thumbnail": "https://b.thumbs.redditmedia.com/a.jpg?a=1&amp;b=2",
+        },
+        "Reddit",
+        "reddit",
+    )
+    assert row["engagement_metrics"]["likes"] == 512  # score -> likes
+    assert row["engagement_metrics"]["comments"] == 33  # from the post object
+    assert row["thumbnail_image_url"] == "https://b.thumbs.redditmedia.com/a.jpg?a=1&b=2"
+
+    row2, _ = _normalize_row_ex({"title": "img post", "url": "https://i.redd.it/pic.png"}, "Reddit", "reddit")
+    assert row2["thumbnail_image_url"] == "https://i.redd.it/pic.png"  # url-if-image
+
+    row3, _ = _normalize_row_ex(
+        {
+            "title": "oembed post",
+            "url": "https://youtube.com/watch?v=x",
+            "media": {"oembed": {"thumbnail_url": "https://i.ytimg.com/vi/x/hq.jpg"}},
+        },
+        "Reddit",
+        "reddit",
+    )
+    assert row3["thumbnail_image_url"] == "https://i.ytimg.com/vi/x/hq.jpg"
+
+
+def test_live_loop_slices_every_source_and_sets_statuses(monkeypatch, tmp_path):
+    """Actor caps are advisory; OUR slice is the guarantee. Status semantics:
+    ok (kept >=1), ok_empty (all rejected, structured reasons), failed."""
+    import trendscout.stage1_discover as st1
+    from trendscout.config import Config
+
+    monkeypatch.setenv("APIFY_TOKEN", "fake-token")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+
+    def fake_run_actor(token, actor, run_input):
+        if "tiktok" in actor:
+            return [{"title": f"vid {i}", "webVideoUrl": f"https://t.t/v/{i}"} for i in range(50)]
+        if "facebook" in actor:
+            return [{"adArchiveID": str(i), "snapshot": {"link_url": "https://x"}} for i in range(30)]
+        if "pinterest" in actor:
+            return []
+        return [{"title": "ok row", "url": "https://x/1"}]
+
+    monkeypatch.setattr(st1, "run_actor", fake_run_actor)
+    st1.stage1_discover_trends(Config(), item_limit=2)
+    rows = {e["key"]: e for e in st1.LAST_SOURCE_STATUS}
+    assert rows["tiktok"]["raw"] == 2 and rows["tiktok"]["kept"] == 2  # 50 -> 2
+    assert rows["tiktok"]["status"] == "ok"
+    assert rows["meta-ads"]["raw"] == 2  # 30 -> 2
+    assert rows["meta-ads"]["status"] == "ok_empty"
+    assert rows["meta-ads"]["rejection_reasons"] == [{"reason": "no_creative", "count": 2}]
+    assert rows["pinterest"]["status"] == "failed"
+    assert rows["pinterest"]["error"] == "no rows returned"
+    assert rows["reddit"]["status"] == "ok"
+
+
+def test_discovery_store_json_roundtrip(tmp_path):
+    import json as _json
+
+    from trendscout.discovery_store import JsonDiscoveryStore, candidate_row
+
+    store = JsonDiscoveryStore(str(tmp_path))
+    store.save_run(
+        {
+            "id": "run_1",
+            "finished_at": "2026-12-08 10:00:00",
+            "mode": "live",
+            "feed_mode": "live",
+            "status": "ok",
+            "limit_per_source": None,
+            "candidate_count": 1,
+            "sources": [],
+        }
+    )
+    store.save_candidates(
+        "run_1",
+        [
+            candidate_row(
+                "run_1",
+                {
+                    "id": "cand_a",
+                    "product_name": "Gadget",
+                    "source_keys": ["tiktok"],
+                    "platforms": ["tiktok"],
+                    "content_links": [{"platform": "tiktok", "url": "https://t.t/v/1"}],
+                    "thumbnail_image_url": "https://cdn/1.jpg",
+                    "product_url": "https://shop/1",
+                    "engagement_metrics": {"likes": 5},
+                    "scores": {"total": 0.66, "engagement_growth_rate": 0.5},
+                },
+            )
+        ],
+    )
+    assert store.load_runs()[0]["id"] == "run_1"
+    rows = store.load_candidates(run_id="run_1")
+    assert rows[0]["thumbnail_url"] == "https://cdn/1.jpg"  # URL string only
+    assert rows[0]["score_total"] == 0.66
+    assert rows[0]["post_url"] == "https://t.t/v/1"
+    _json.dumps(rows)  # JSON-serializable — no bytes anywhere
+
+
+def test_discovery_store_supabase_post_shapes():
+    from trendscout.discovery_store import DiscoveryStore, candidate_row
+
+    calls = []
+
+    def fake_http(method, url, headers, params, payload):
+        calls.append((method, url, payload))
+        return []
+
+    store = DiscoveryStore("https://sb.example", "service-key", http=fake_http)
+    store.save_run({"id": "run_2", "mode": "test", "sources": []})
+    store.save_candidates(
+        "run_2",
+        [
+            candidate_row(
+                "run_2",
+                {
+                    "id": "c",
+                    "product_name": None,
+                    "content_links": [],
+                    "thumbnail_image_url": "",
+                    "engagement_metrics": {},
+                    "scores": {"total": 0.1},
+                },
+            )
+        ],
+    )
+    assert calls[0][0] == "POST" and calls[0][1].endswith("/rest/v1/discovery_runs")
+    assert calls[1][1].endswith("/rest/v1/discovery_candidates")
+    assert calls[1][2][0]["thumbnail_url"] == ""
+    assert calls[1][2][0]["product_name"] is None  # nullable on purpose
+    assert "service-key" not in repr(store)
+
+
+def test_test_mode_writes_run_but_never_candidates(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("APIFY_TOKEN", raising=False)
+    from trendscout import discovery_store, pipeline
+
+    recorded = {"runs": [], "candidates": []}
+
+    class FakeStore:
+        def save_run(self, run):
+            recorded["runs"].append(run)
+
+        def save_candidates(self, run_id, rows):
+            recorded["candidates"].extend(rows)
+
+    monkeypatch.setattr(discovery_store, "get_store", lambda cfg=None: FakeStore())
+    cands = pipeline.run_discovery_test()
+    assert cands
+    assert recorded["runs"] and recorded["runs"][0]["mode"] == "test"
+    assert recorded["runs"][0]["feed_mode"] == "demo"
+    assert recorded["candidates"] == []  # B4: candidate store untouched
+
+
+def test_live_mode_persists_candidates(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    from trendscout import discovery_store, pipeline
+
+    recorded = {"runs": [], "candidates": []}
+
+    class FakeStore:
+        def save_run(self, run):
+            recorded["runs"].append(run)
+
+        def save_candidates(self, run_id, rows):
+            recorded["candidates"].extend(rows)
+
+    monkeypatch.setattr(discovery_store, "get_store", lambda cfg=None: FakeStore())
+    pipeline._persist_run(
+        pipeline.get_config(),
+        mode="live",
+        limit_per_source=20,
+        candidates=[
+            {
+                "id": "cand_x",
+                "product_name": "G",
+                "source_keys": ["reddit"],
+                "platforms": ["reddit"],
+                "content_links": [{"platform": "reddit", "url": "https://r/1"}],
+                "thumbnail_image_url": "https://cdn/x.jpg",
+                "product_url": "",
+                "engagement_metrics": {},
+                "scores": {"total": 0.4},
+            }
+        ],
+    )
+    assert recorded["runs"][0]["mode"] == "live"
+    assert recorded["candidates"][0]["run_id"] == recorded["runs"][0]["id"]
+    assert recorded["candidates"][0]["post_url"] == "https://r/1"
+
+
+def test_dashboard_discovery_grid_renders_hardened_cards(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    from trendscout.web import dashboard_html
+
+    html_out = dashboard_html(
+        [],
+        disc={},
+        disc_hist={
+            "runs": [
+                {"id": "run_1", "finished_at": "2026-12-08 10:00", "mode": "live", "status": "ok"}
+            ],
+            "candidates": [
+                {
+                    "run_id": "run_1",
+                    "source_key": "reddit",
+                    "title": "Cool gadget",
+                    "product_name": "Cool gadget",
+                    "post_url": "https://www.reddit.com/r/x/1",
+                    "product_url": "https://shop.example.com/g",
+                    "thumbnail_url": "https://cdn.example.com/t.jpg",
+                    "platforms": ["reddit"],
+                    "engagement": {"likes": 10},
+                    "score_total": 0.66,
+                    "score_breakdown": {"total": 0.66},
+                }
+            ],
+        },
+    )
+    assert "id=discGrid" in html_out
+    assert "gRun" in html_out and "gSource" in html_out  # filters by run + source
+    assert "View Post" in html_out and "View Store" in html_out
+    # every <img> is lazy + anti-hotlink hardened + placeholder fallback
+    imgs = html_out.split("<img")[1:]
+    assert imgs
+    for tag in imgs:
+        head = tag.split(">")[0]
+        assert "referrerpolicy=no-referrer" in head
+        assert "onerror=" in head
+        assert "loading=lazy" in head
+
+
+def test_status_chips_are_visually_distinct(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    from trendscout.web import _disc_test_html
+
+    html_out = _disc_test_html(
+        {
+            "finished_at": "now",
+            "mode": "LIVE",
+            "count": 1,
+            "sources": [
+                {"key": "a", "label": "A", "actor": "x", "input": {}, "raw": 3, "kept": 3,
+                 "status": "ok", "sample_keys": [], "error": "", "rejection_reasons": []},
+                {"key": "b", "label": "B", "actor": "y", "input": {}, "raw": 2, "kept": 0,
+                 "status": "ok_empty", "sample_keys": [], "error": "",
+                 "rejection_reasons": [{"reason": "no_creative", "count": 2}]},
+                {"key": "c", "label": "C", "actor": "z", "input": {}, "raw": 0, "kept": 0,
+                 "status": "failed", "sample_keys": [], "error": "timeout",
+                 "rejection_reasons": []},
+            ],
+            "candidates": [],
+        }
+    )
+    assert "chip ok'>ok" in html_out  # green
+    assert "chip warn'>ok · empty" in html_out  # amber
+    assert "chip bad>failed" in html_out  # red
+    assert "no_creative" in html_out
