@@ -74,6 +74,20 @@ class Config:
     top_n_per_week: int = field(default_factory=lambda: int(_env("TOP_N_PER_WEEK", "20")))
     top_n_suppliers: int = 3
 
+    # Discovery quality, Phase 1 (additive knobs; defaults preserve spend):
+    # A4 — posts older than this are rejected as "stale_post" (verified
+    # createTime/createTimeISO output fields).
+    max_post_age_days: int = field(default_factory=lambda: int(_env("MAX_POST_AGE_DAYS", "30")))
+    # A5 — TikTok hashtag feed (verified `hashtags` input field). The
+    # existing text query stays (C-013). Comma-separated, configurable.
+    tiktok_hashtags: list = field(
+        default_factory=lambda: [
+            t.strip().lstrip("#")
+            for t in (_env("TIKTOK_HASHTAGS", "tiktokmademebuyit,tiktokshopfinds,amazonfinds,viralproducts,homegadgets") or "").split(",")
+            if t.strip()
+        ]
+    )
+
     # Local state (baselines + demo run counter + CSV fallback). On Vercel
     # only /tmp is writable, so the default moves there automatically.
     data_dir: str = field(

@@ -138,8 +138,53 @@ def run_discovery_test(
                     "rejection_reasons": ["below_score_cutoff"],
                 }
             )
+    # Normalizer-rejected rows (A2 no_product_text, A4 stale_post, ...) are
+    # ALSO retained as structured rejected cards: a filtered row must never
+    # silently vanish (C-013 / KI-011).
+    from .caption import clean_caption
+    from .stage1_discover import LAST_REJECTED_ROWS
+
+    for rr in list(LAST_REJECTED_ROWS):
+        rawr = rr.get("raw") or {}
+        name = ""
+        for _f in ("product_name", "title", "productName", "desc", "caption",
+                   "headline", "postTitle", "pageName", "text", "query"):
+            _v = str(rawr.get(_f) or "").strip()
+            if _v:
+                name = _v
+                break
+        if not name and rawr.get("body"):
+            name = str(rawr.get("body")).strip().splitlines()[0][:120]
+        u = str(
+            rawr.get("webVideoUrl") or rawr.get("url") or rawr.get("contentUrl")
+            or rawr.get("permalink") or rawr.get("link") or rawr.get("postUrl") or ""
+        )
+        retained.append(
+            {
+                "product_name": name,
+                "title": name,
+                "display_name": clean_caption(name) or name,
+                "raw_caption": name,
+                "source_key": rr.get("source_key", ""),
+                "source_keys": [rr.get("source_key", "")],
+                "platforms": [rr.get("platform", "")],
+                "keyword": str(rawr.get("keyword") or ""),
+                "content_links": [{"platform": rr.get("platform", ""), "url": u}] if u else [],
+                "post_url": u,
+                "product_url": "",
+                "thumbnail_image_url": "",
+                "thumbnail_url": "",
+                "engagement_metrics": {},
+                "engagement": {},
+                "scores": {},
+                "score_breakdown": {},
+                "score_total": "",
+                "row_status": "rejected",
+                "rejection_reasons": [rr.get("reason") or "unknown"],
+            }
+        )
     if retained:
-        print(f"[disc-test] retained {len(retained)} scoring-rejected rows for review")
+        print(f"[disc-test] retained {len(retained)} rejected rows for review")
     scored_data = scored_data + retained
     _persist_run(
         cfg,

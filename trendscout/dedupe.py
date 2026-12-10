@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from .caption import GENERIC_HASHTAG_TOKENS
 from .imagehash import hamming, perceptual_hash
 
 FILLER = {
@@ -42,6 +43,14 @@ def normalize_name(name: str) -> str:
 
 def _tokens(name: str) -> set:
     return set(normalize_name(name).split())
+
+
+def similarity_tokens(name: str) -> list:
+    """Clustering-only name tokens (A3): generic hashtag words (fyp, viral,
+    trending, tiktokmademebuyit, ...) never count toward product-name
+    similarity. Used ONLY in `cluster_items` — `slug()` / `normalize_name()`
+    are untouched, so canonical keys of existing rows cannot change (C-004)."""
+    return [w for w in normalize_name(name).split() if w not in GENERIC_HASHTAG_TOKENS]
 
 
 def _jaccard(a: set, b: set) -> float:
@@ -132,7 +141,9 @@ def cluster_items(items: list, hash_of) -> list[list[dict]]:
             h = memo[thumb]
         hashed.append((it, h))
 
-    norms = [normalize_name(it["product_name"]) for it, _ in hashed]
+    # Similarity input is generic-hashtag-filtered (A3): two different
+    # products sharing only #fyp/#viral-style tokens must never merge.
+    norms = [" ".join(similarity_tokens(it["product_name"])) for it, _ in hashed]
     toks = [set(n.split()) for n in norms]
     parent = list(range(len(hashed)))
 

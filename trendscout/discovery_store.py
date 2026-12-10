@@ -60,6 +60,16 @@ def candidate_row(run_id: str, c: dict) -> dict:
         breakdown["_row_status"] = status
     if reasons:
         breakdown["_rejection_reasons"] = reasons
+    # A2/A4 display metadata rides in the same jsonb blob (DDL untouched):
+    # renderers prefer top-level fields, then this blob.
+    for _src, _blob in (
+        ("display_name", "_display_name"),
+        ("raw_caption", "_raw_caption"),
+        ("post_age_days", "_post_age_days"),
+    ):
+        _v = c.get(_src)
+        if _v not in (None, ""):
+            breakdown[_blob] = _v
     return {
         "run_id": run_id,
         "candidate_id": str(c.get("id", "")),

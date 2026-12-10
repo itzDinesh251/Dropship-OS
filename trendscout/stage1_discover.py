@@ -1,5 +1,5 @@
 """Stage 1 — Discovery. Scheduled scraping of trend sources via direct Apify
-actor calls (TikTok Shop daily; Meta Ads, Pinterest, Trends/Amazon, Reddit
+actor calls (TikTok Shop daily; Meta Ads, Pinterest, Trends, Reddit
 weekly), mapped into the unified Raw_Trend_Feed schema:
 
     {product_name, source_platform, content_url, engagement_metrics,
@@ -21,11 +21,17 @@ import time
 from html import unescape
 
 from .apify import as_num, as_str, run_actor
+from .caption import clean_caption, meaningful_tokens
 from .config import Config, get_config, pipeline_mode
 from .demo_data import demo_trend_signals, generate_demo_raw_items, next_demo_run_idx
 
 # Trend signals from the most recent stage-1 run (read by stage 2).
 LAST_SIGNALS: list = []
+
+# Normalizer-rejected raw rows of the most recent stage-1 run (raw row +
+# structured reason + source), surfaced as structured REJECTED cards so a
+# filtered row never silently vanishes (C-013 / KI-011).
+LAST_REJECTED_ROWS: list = []
 
 # Mock fixture (zero-cost discovery): raw rows in each actor's real output
 # shape. USE_MOCK_DISCOVERY=true (env) or the "Load Mock Data" button skips
@@ -103,8 +109,8 @@ SOURCES = [
     ),
     (
         "trends",
-        "Amazon Movers & Shakers + Google Trends",
-        "Amazon / Google Trends",
+        "Google Trends (related queries & topics)",
+        "Google Trends",
         {
             "searchTerms": ["trending products", "tiktok made me buy it"],
             "outputs": ["relatedQueries", "relatedTopics"],
@@ -208,6 +214,68 @@ def _fb_thumb_candidates(snap: dict) -> list:
     return cands
 
 
+def _post_created_ts(src: dict) -> float | None:
+    """Post creation time from the clockworks-family TikTok output — the
+    verified fields are `createTime` (Unix seconds) and `createTimeISO`
+    (ISO-8601 UTC); both documented in the actor's output schema (2026-12).
+    Nothing else is trusted here (C-015)."""
+    v = src.get("createTime")
+    try:
+        if v is not None and float(v) > 0:
+            return float(v)
+    except (TypeError, ValueError):
+        pass
+    s = as_str(src.get("createTimeISO"))
+    if s:
+        try:
+            from datetime import datetime
+
+            return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def _max_post_age_days() -> float:
+    try:
+        return float(get_config().max_post_age_days)
+    except Exception:
+        return 30.0
+
+
+def _pctl(vals: list, q: float):
+    if not vals:
+        return None
+    s = sorted(vals)
+    return s[min(len(s) - 1, max(0, round(q * (len(s) - 1))))]
+
+
+def _measurements(rows: list, est_charge: str = "") -> dict:
+    """B1 — visible measurement ONLY (never filters or ranks): p50/p90 of
+    views and post age plus sample cleaned names, per source."""
+    views = []
+    for r in rows:
+        v = (r.get("engagement_metrics") or {}).get("views") or 0
+        if v:
+            views.append(v)
+    ages = [r["post_age_days"] for r in rows if r.get("post_age_days") is not None]
+    samples: list = []
+    for r in rows:
+        n = clean_caption(r.get("product_name", "")) or r.get("product_name", "")
+        if n and n not in samples:
+            samples.append(n)
+        if len(samples) >= 10:
+            break
+    return {
+        "views_p50": _pctl(views, 0.5),
+        "views_p90": _pctl(views, 0.9),
+        "age_p50": _pctl(ages, 0.5),
+        "age_p90": _pctl(ages, 0.9),
+        "sample_names": samples,
+        "est_charge": est_charge,
+    }
+
+
 def _normalize_meta_ads_row(r: dict, platform: str, source_key: str) -> tuple:
     """Meta Ad Library rows are LIST-view metadata; the creative (ad copy,
     media, destination link) lives in the nested `snapshot` object, populated
@@ -243,13 +311,18 @@ def _normalize_meta_ads_row(r: dict, platform: str, source_key: str) -> tuple:
         or _url_from_text(caption_text)
         or as_str(r.get("linkUrl") or r.get("link_url"))
     )
+    name_from_body = False
     name = as_str(snap.get("title") or snap.get("page_name") or snap.get("pageName"))
     if not name and body_text:
         name = body_text.strip().splitlines()[0][:120]
+        name_from_body = True
     if not name:
         name = as_str(r.get("pageName"))
     if not name:
         name = f"Meta Ad #{ad_id}" if ad_id else ""
+    display_name = clean_caption(name) or name
+    if name_from_body and len(meaningful_tokens(display_name)) < 2:
+        return None, "no_product_text"
     plat_field = (
         snap.get("publisher_platforms")
         or r.get("publisherPlatform")
@@ -264,6 +337,10 @@ def _normalize_meta_ads_row(r: dict, platform: str, source_key: str) -> tuple:
     return {
         "id": as_str(r.get("id") or f"{source_key}:{ad_id or post_url}"),
         "product_name": name,
+        "display_name": display_name,
+        "raw_caption": name,
+        "post_age_days": None,
+        "date_posted": None,
         "source_platform": platform,
         "source_key": source_key,
         "content_url": post_url,
@@ -274,6 +351,7 @@ def _normalize_meta_ads_row(r: dict, platform: str, source_key: str) -> tuple:
             "likes": 0,
             "comments": 0,
             "shares": 0,
+            "saves": 0,
             "sold_count": 0,
         },
         "thumbnail_image_url": thumbs[0],
@@ -336,18 +414,16 @@ def _normalize_row_ex(r: dict, platform: str, source_key: str) -> tuple:
         return None, "comment_item"  # Reddit comment rows are not products
     post = r.get("post") if isinstance(r.get("post"), dict) else {}
     src = {**post, **r}
-    name = as_str(
-        src.get("product_name")
-        or src.get("title")
-        or src.get("productName")
-        or src.get("desc")
-        or src.get("caption")
-        or src.get("headline")
-        or src.get("postTitle")
-        or src.get("pageName")
-        or src.get("text")
-        or src.get("query")
-    )
+    name = ""
+    name_src = ""
+    for _field in (
+        "product_name", "title", "productName", "desc", "caption",
+        "headline", "postTitle", "pageName", "text", "query",
+    ):
+        _v = as_str(src.get(_field))
+        if _v:
+            name, name_src = _v, _field
+            break
     url = as_str(
         src.get("content_url")
         or src.get("url")
@@ -369,8 +445,20 @@ def _normalize_row_ex(r: dict, platform: str, source_key: str) -> tuple:
         body = as_str(src.get("body"))
         if body:
             name = body.strip().splitlines()[0][:120]
+            name_src = "body"
     if not name or not url:
         return None, "missing_name_or_url"
+    # A2 — caption cleaning for DISPLAY name and similarity input ONLY; the
+    # stored product_name (and therefore slug()/canonical_key) is untouched.
+    raw_caption = name
+    display_name = clean_caption(name) or name
+    if name_src in ("desc", "caption", "text", "body") and len(meaningful_tokens(display_name)) < 2:
+        return None, "no_product_text"
+    # A4 — post age from the verified createTime/createTimeISO fields.
+    created_ts = _post_created_ts(src)
+    post_age_days = round((time.time() - created_ts) / 86400.0, 2) if created_ts else None
+    if post_age_days is not None and post_age_days > _max_post_age_days():
+        return None, "stale_post"
     video_meta = src.get("videoMeta") if isinstance(src.get("videoMeta"), dict) else {}
     slideshow = src.get("slideshowImageLinks")
     if isinstance(slideshow, dict):
@@ -398,6 +486,10 @@ def _normalize_row_ex(r: dict, platform: str, source_key: str) -> tuple:
     row = {
         "id": as_str(src.get("id") or f"{source_key}:{url}"),
         "product_name": name,
+        "display_name": display_name,
+        "raw_caption": raw_caption,
+        "post_age_days": post_age_days,
+        "date_posted": created_ts,
         "source_platform": platform,
         "source_key": source_key,
         "content_url": url,
@@ -430,6 +522,7 @@ def _normalize_row_ex(r: dict, platform: str, source_key: str) -> tuple:
             "shares": as_num(
                 src.get("shares") or src.get("shareCount") or src.get("repin_count") or src.get("repins")
             ),
+            "saves": as_num(src.get("saves") or src.get("collectCount")),
             "sold_count": as_num(
                 src.get("soldCount") or src.get("sold") or src.get("sales")
                 or src.get("itemsSold") or src.get("totalSold") or src.get("salesVolume")
@@ -505,6 +598,47 @@ def _effective_item_limit(effective_input: dict, item_limit: int | None) -> int:
     return max(1, int(item_limit)) if item_limit else 100
 
 
+def _with_search_inputs(run_input: dict, key: str, cfg: Config) -> dict:
+    """A5 — TikTok fetches the hashtag feed AND the existing text query
+    (C-013: the current query is never removed). `hashtags` is a VERIFIED
+    input field on clockworks~tiktok-scraper (input schema, 2026-12: 'one or
+    more TikTok hashtags'); `resultsPerPage` is the per-hashtag cap."""
+    out = dict(run_input)
+    if key == "tiktok":
+        tags = [str(t).strip().lstrip("#") for t in (cfg.tiktok_hashtags or []) if str(t).strip()]
+        if tags:
+            out["hashtags"] = tags
+        # A5: per-tag result cap stays within the limit clamp (1..20).
+        try:
+            _rpp = out.get("resultsPerPage")
+            out["resultsPerPage"] = max(1, min(int(20 if _rpp is None else _rpp), 20))
+        except (TypeError, ValueError):
+            out["resultsPerPage"] = 20
+    return out
+
+
+def _source_cap(key: str, effective_input: dict, item_limit: int | None) -> int:
+    """Our slice. With an explicit test limit (the dashboard 'items/source'
+    dropdown) the historical per-source guarantee applies unchanged. On the
+    full Run Research path (item_limit=None) TikTok keeps the actor's
+    documented PER-TARGET yield: `resultsPerPage` is per hashtag/profile/
+    search (A5: 'per-tag result cap stays within the limit clamp')."""
+    cap = _effective_item_limit(effective_input, item_limit)
+    if key == "tiktok" and item_limit is None:
+        targets = len(effective_input.get("searchQueries") or []) + len(
+            effective_input.get("hashtags") or []
+        )
+        return cap * max(1, targets)
+    return cap
+
+
+def _tiktok_est_charge(results: int) -> str:
+    """A5 — estimated charge per run from the actor's pricing page (2026-12):
+    'from $1.00 / 1,000 results' headline, tiered; $3.70/1k measured on the
+    Free plan for plain results (no billed add-ons are used)."""
+    return f"~${results * 3.70 / 1000:.3f}/run ({results} results x $3.70/1k; tiered $1.00-$3.70/1k)"
+
+
 def stage1_discover_trends(
     cfg: Config | None = None, item_limit: int | None = None, force_mock: bool = False
 ) -> list:
@@ -518,6 +652,7 @@ def stage1_discover_trends(
     mode = pipeline_mode(cfg)
     raw: list = []
     signals: list = []
+    LAST_REJECTED_ROWS.clear()
 
     if _mock_enabled(force_mock):
         fixture = _load_mock_fixture()
@@ -528,14 +663,19 @@ def stage1_discover_trends(
             reject_reasons: dict = {}
             kept = 0
             sample_keys = sorted(str(k) for k in items[0].keys())[:16] if items else []
+            src_rows: list = []
             for r in items:
                 row, reason = _normalize_row_ex(r, platform, key)
                 if row:
                     raw.append(row)
+                    src_rows.append(row)
                     kept += 1
                 else:
                     code = reason or "unknown"
                     reject_reasons[code] = reject_reasons.get(code, 0) + 1
+                    LAST_REJECTED_ROWS.append(
+                        {"raw": r, "reason": code, "source_key": key, "platform": platform}
+                    )
             status_rows.append(
                 {
                     "key": key,
@@ -551,6 +691,7 @@ def stage1_discover_trends(
                         {"reason": k, "count": v}
                         for k, v in sorted(reject_reasons.items(), key=lambda kv: -kv[1])
                     ],
+                    "measurements": _measurements(src_rows, "$0 (mock)"),
                     "status": "ok" if kept else ("ok_empty" if items else "failed"),
                 }
             )
@@ -579,7 +720,7 @@ def stage1_discover_trends(
         status_rows = []
         for key, label, platform, run_input in SOURCES:
             actor = cfg.actors.get(key)
-            effective_input = _limited_input(run_input, item_limit)
+            effective_input = _limited_input(_with_search_inputs(run_input, key, cfg), item_limit)
             entry = {
                 "key": key,
                 "label": label,
@@ -597,11 +738,12 @@ def stage1_discover_trends(
                 entry["status"] = "failed"
                 status_rows.append(entry)
                 continue
+            src_rows = []
             try:
                 items = run_actor(cfg.apify_token, actor, effective_input)
                 # Actor caps are a cost optimization; OUR slice is the
                 # correctness guarantee (applies to every source, always).
-                items = items[: _effective_item_limit(effective_input, item_limit)]
+                items = items[: _source_cap(key, effective_input, item_limit)]
                 entry["raw"] = len(items)
                 if items:
                     first = items[0] if isinstance(items[0], dict) else {}
@@ -611,10 +753,14 @@ def stage1_discover_trends(
                     row, reason = _normalize_row_ex(r, platform, key)
                     if row:
                         raw.append(row)
+                        src_rows.append(row)
                         entry["kept"] += 1
                     else:
                         code = reason or "unknown"
                         reject_reasons[code] = reject_reasons.get(code, 0) + 1
+                        LAST_REJECTED_ROWS.append(
+                            {"raw": r, "reason": code, "source_key": key, "platform": platform}
+                        )
                 entry["rejection_reasons"] = [
                     {"reason": k, "count": v}
                     for k, v in sorted(reject_reasons.items(), key=lambda kv: -kv[1])
@@ -637,6 +783,9 @@ def stage1_discover_trends(
                 entry["status"] = "ok_empty"
                 if not entry["rejection_reasons"]:
                     entry["rejection_reasons"] = [{"reason": "unknown", "count": entry["raw"]}]
+            entry["measurements"] = _measurements(
+                src_rows, _tiktok_est_charge(entry["raw"]) if key == "tiktok" else ""
+            )
             status_rows.append(entry)
     global LAST_SOURCE_STATUS
     LAST_SOURCE_STATUS = status_rows

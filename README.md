@@ -88,16 +88,25 @@ Direct Apify actor calls (override any actor via `APIFY_*_ACTOR` env vars):
 | TikTok Shop / Creative Center | daily | `clockworks~tiktok-scraper` |
 | Instagram + Facebook Ads (Minea/AdSpy-compatible) | weekly | `apify~facebook-ads-scraper` |
 | Pinterest Trends | weekly | `memo23~pinterest-search-scraper` |
-| Amazon Movers & Shakers + Google Trends | weekly | `junglee~amazon-crawler` + `axiomworks~google-trends-scraper` |
+| Google Trends (related queries & topics) | weekly | `axiomworks~google-trends-scraper` |
 | Reddit niche subreddits | weekly | `apify~reddit-scraper` |
 
 These IDs are the schema-verified registry in `trendscout/config.py`;
 retired actor IDs must never be reused (listed in `docs/context.md`).
 
-Every raw row carries `product_name, source_platform, content_url,
-engagement_metrics, thumbnail_image_url, date_scraped` — `content_url` is the
-clickable proof of demand (the original TikTok/Reel/ad/Reddit link) and travels
-with the row to the review sheet.
+TikTok also fetches the configured hashtag feed (`TIKTOK_HASHTAGS`, default
+`tiktokmademebuyit,tiktokshopfinds,amazonfinds,viralproducts,homegadgets`)
+alongside the text query; each tag's `resultsPerPage` stays inside the 1–20
+limit clamp. Estimated charge per run is shown in the Discovery test's status
+table (clockworks pricing: tiered $1.00–$3.70 / 1,000 results).
+
+Every raw row carries `product_name` (raw caption preserved as `raw_caption`,
+cleaned `display_name` shown on cards), `source_platform`, `content_url`,
+`engagement_metrics` (incl. saves where the actor reports them),
+`thumbnail_image_url`, `date_scraped`, and `post_age_days`/`date_posted` when
+the actor provides the verified `createTime`/`createTimeISO` fields —
+`content_url` is the clickable proof of demand (the original TikTok/Reel/ad/
+Reddit link) and travels with the row to the review sheet.
 
 ## Stage 2 — Dedupe & scoring
 

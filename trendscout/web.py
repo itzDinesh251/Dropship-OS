@@ -34,6 +34,7 @@ import time
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs
 
+from .caption import product_cues
 from .redaction import redact_secrets
 
 COOKIE_NAME = "ts_session"
@@ -589,6 +590,74 @@ def _panel_tab_keys(show_report: bool = True) -> list:
     return keys + (["report"] if show_report else [])
 
 
+def _card_display(c: dict) -> str:
+    """A2 — cleaned display name (fallback: stored title / product_name)."""
+    scores = c.get("score_breakdown") or c.get("scores") or {}
+    return str(
+        c.get("display_name")
+        or scores.get("_display_name")
+        or c.get("title")
+        or c.get("product_name")
+        or ""
+    )
+
+
+def _card_raw(c: dict) -> str:
+    scores = c.get("score_breakdown") or c.get("scores") or {}
+    return str(c.get("raw_caption") or scores.get("_raw_caption") or "")
+
+
+def _raw_caption_html(raw: str, disp: str) -> str:
+    if not raw or raw == disp:
+        return ""
+    return f"<div class=muted>&#128172; {html.escape(raw)}</div>"
+
+
+def _product_badge_html(c: dict) -> str:
+    """B3 — 'likely product / unclear' badge + cues found. Measurement only:
+    NO effect on filtering or ranking."""
+    text = _card_raw(c) or _card_display(c)
+    cues = product_cues(text)
+    chip = (
+        "<span class='chip ok'>likely product</span>"
+        if cues or not text.strip()  # optimistic default when unsure
+        else "<span class='chip warn'>unclear</span>"
+    )
+    return chip + (f" <span class=muted>cues: {html.escape(', '.join(cues[:4]))}</span>" if cues else "")
+
+
+def _rates_html(m: dict, src_tags: str) -> str:
+    """B2 — save_rate / share_rate on TikTok cards. Display only."""
+    if "tiktok" not in str(src_tags):
+        return ""
+    views = m.get("views") or 0
+    if not views:
+        return ""
+    saves = m.get("saves") or 0
+    shares = m.get("shares") or 0
+    return f"<div class=muted>save_rate {saves / views:.2%} · share_rate {shares / views:.2%}</div>"
+
+
+def _measurements_html(s: dict) -> str:
+    """B1/A5 — per-source visible measurement: p50/p90 of views and post age,
+    sample cleaned names, estimated charge. Measurement only."""
+    mm = s.get("measurements") or {}
+    if not mm:
+        return ""
+    parts = []
+    if mm.get("views_p50") is not None:
+        parts.append(f"views p50/p90 {_fmt_n(mm.get('views_p50'))}/{_fmt_n(mm.get('views_p90'))}")
+    if mm.get("age_p50") is not None:
+        parts.append(f"post age p50/p90 {mm.get('age_p50')}d/{mm.get('age_p90')}d")
+    if mm.get("est_charge"):
+        parts.append(f"est. charge {mm.get('est_charge')}")
+    out = f"<span class=muted>{html.escape(' · '.join(parts))}</span>" if parts else ""
+    samples = mm.get("sample_names") or []
+    if samples:
+        out += f"<br><span class=muted>samples: {html.escape(' | '.join(samples))}</span>"
+    return out
+
+
 def _disc_test_html(state: dict) -> str:
     """Labeled Discovery-only test panel: candidates with platform, original-post
     link, engagement evidence, score breakdown, and LIVE/DEMO status."""
@@ -636,11 +705,13 @@ def _disc_test_html(state: dict) -> str:
             k = k.strip()
             if k and k not in panel_src_keys:
                 panel_src_keys.append(k)
+        disp, raw_cap = _card_display(c), _card_raw(c)
         rows_html.append(
             f"<div class='card gcard' data-source='{esc(src_tag)}'>"
             + _thumb_html(c.get("thumbnail_image_url", ""), css="gthumb")
-            + f"<h2>{esc(str(c.get('product_name', '')))}</h2>"
-            f"<div>{rej_chip}{plats} <span class=muted>{esc(str(c.get('keyword', '')))}</span></div>"
+            + f"<h2>{esc(disp)}</h2>"
+            + _raw_caption_html(raw_cap, disp)
+            + f"<div>{rej_chip}{_product_badge_html(c)}{plats} <span class=muted>{esc(str(c.get('keyword', '')))}</span></div>"
             f"<div class=muted>score <b>{esc(str(s.get('total', '')))}</b>"
             f" · engagement growth {esc(str(s.get('engagement_growth_rate', '')))}"
             f" · cross-platform mentions {esc(str(s.get('cross_platform_mentions', '')))}"
@@ -650,8 +721,9 @@ def _disc_test_html(state: dict) -> str:
             f" · &#128172; {esc(_fmt_n(m.get('comments')))} comments"
             f" · &#8599; {esc(_fmt_n(m.get('shares')))} shares"
             f" · &#128722; {esc(_fmt_n(m.get('sold_count')))} sold</div>"
-            f"<p>Links: {' · '.join(link_html) if link_html else '<span class=muted>none</span>'}</p>"
-            "</div>"
+            + _rates_html(m, src_tag)
+            + f"<p>Links: {' · '.join(link_html) if link_html else '<span class=muted>none</span>'}</p>"
+            + "</div>"
         )
     src_rows = state.get("sources") or []
     src_html = ""
@@ -704,11 +776,12 @@ def _disc_test_html(state: dict) -> str:
                 f"<td>{esc(str(s.get('raw', 0)))}</td>"
                 f"<td>{esc(str(s.get('kept', 0)))}</td>"
                 f"<td>{status}</td>"
+                f"<td>{_measurements_html(s)}</td>"
                 "</tr>"
             )
         src_html = (
             "<table><tr><th>Source</th><th>Actor + input</th><th>Raw items</th>"
-            "<th>Kept</th><th>Status</th></tr>"
+            "<th>Kept</th><th>Status</th><th>Measurements</th></tr>"
             + "".join(trs)
             + "</table>"
         )
@@ -817,13 +890,15 @@ def _disc_card_html(c: dict) -> str:
         if row_status == "rejected"
         else ""
     )
+    disp, raw_cap = _card_display(c), _card_raw(c)
     return (
         f"<div class='card gcard{' rej' if rej_chip else ''}' data-run='{esc(str(c.get('run_id', '')))}' "
         f"data-source='{esc(src_tags)}'>"
         + _thumb_html(c.get("thumbnail_url", ""), css="gthumb")
-        + f"<div>{rej_chip}{plats} <span class=chip>{esc(str(c.get('source_key', '')))}</span></div>"
-        f"<h2>{esc(str(c.get('title') or c.get('product_name') or '(untitled)'))}</h2>"
-        f"<div class=muted>score <b>{esc(str(c.get('score_total', '')))}</b>"
+        + f"<div>{rej_chip}{_product_badge_html(c)}{plats} <span class=chip>{esc(str(c.get('source_key', '')))}</span></div>"
+        + f"<h2>{esc(disp or '(untitled)')}</h2>"
+        + _raw_caption_html(raw_cap, disp)
+        + f"<div class=muted>score <b>{esc(str(c.get('score_total', '')))}</b>"
         f" · growth {esc(str(scores.get('engagement_growth_rate', '')))}"
         f" · cross-platform {esc(str(scores.get('cross_platform_mentions', '')))}"
         f" · trends {esc(str(scores.get('google_trends_momentum', '')))}</div>"
@@ -832,8 +907,9 @@ def _disc_card_html(c: dict) -> str:
         f" · &#128172; {esc(_fmt_n(m.get('comments')))} comments"
         f" · &#8599; {esc(_fmt_n(m.get('shares')))} shares"
         f" · &#128722; {esc(_fmt_n(m.get('sold_count')))} sold</div>"
-        f"<p>{' · '.join(x for x in (post_a, store_a) if x) or '<span class=muted>no links</span>'}</p>"
-        "</div>"
+        + _rates_html(m, src_tags)
+        + f"<p>{' · '.join(x for x in (post_a, store_a) if x) or '<span class=muted>no links</span>'}</p>"
+        + "</div>"
     )
 
 
@@ -1040,7 +1116,7 @@ def dashboard_html(
         "<button class=primary onclick='post(&#39;/api/run&#39;,this)'>&#9654; Run Research</button>"
         "<button class=warn onclick='post(&#39;/api/sync&#39;,this)'>&#10004; Sync approvals</button>"
         "<label class=muted for=discLimit>&#129514; items/source</label> "
-        "<select id=discLimit title='Max results per source'>"
+        "<select id=discLimit title='Max results per source; per hashtag for TikTok'>"
         "<option>1</option><option selected>2</option><option>5</option>"
         "<option>10</option><option>20</option></select> "
         "<button class=disc onclick='discTest(this)'>&#129514; Discovery-only test</button>"
