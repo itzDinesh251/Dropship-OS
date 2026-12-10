@@ -17,3 +17,6 @@ tmp-selftest/
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# generated artifacts (session rule: never commit)
+dashboard_preview.html

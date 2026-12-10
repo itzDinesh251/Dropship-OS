@@ -16,7 +16,9 @@ import json
 import os
 
 from .redaction import redact_secrets
+import re
 import time
+from html import unescape
 
 from .apify import as_num, as_str, run_actor
 from .config import Config, get_config, pipeline_mode
@@ -25,43 +27,429 @@ from .demo_data import demo_trend_signals, generate_demo_raw_items, next_demo_ru
 # Trend signals from the most recent stage-1 run (read by stage 2).
 LAST_SIGNALS: list = []
 
+# Mock fixture (zero-cost discovery): raw rows in each actor's real output
+# shape. USE_MOCK_DISCOVERY=true (env) or the "Load Mock Data" button skips
+# EVERY external call and runs normalize -> score -> persist -> UI instead.
+MOCK_FIXTURE = os.path.join(os.path.dirname(__file__), "discovery_mock_data.json")
+
+
+def _mock_enabled(force_mock: bool = False) -> bool:
+    if force_mock:
+        return True
+    return os.environ.get("USE_MOCK_DISCOVERY", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _load_mock_fixture() -> dict:
+    try:
+        with open(MOCK_FIXTURE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def feed_mode_of(cfg: Config | None = None, force_mock: bool = False) -> str:
+    """What fed a run: 'mock' | 'demo' | 'live' (persisted on the run row)."""
+    if _mock_enabled(force_mock):
+        return "mock"
+    return pipeline_mode(cfg)
+
+
+# Per-source outcome of the most recent stage-1 run (read by the Discovery-only
+# test panel: raw/kept counts, redacted errors, first-item key names).
+LAST_SOURCE_STATUS: list = []
+
 # Source registry: key -> (label, platform, actor input builder)
+# Actor IDs live in config.actors (env-overridable). Inputs follow each
+# actor's documented schema (verified against the Apify Store, 2026-12):
+#   tiktok    clockworks~tiktok-scraper        searchQueries/searchSection/resultsPerPage
+#   meta-ads  apify~facebook-ads-scraper       startUrls (Ad Library search URL)/resultsLimit
+#   pinterest memo23~pinterest-search-scraper  searchQueries/searchScope/maxItems
+#   trends    axiomworks~google-trends-scraper searchTerms/outputs/maxItems
+#   reddit    apify~reddit-scraper             scrapeMode=posts (kills comments)/startUrls/maxPostsPerCommunity
 SOURCES = [
-    ("tiktok", "TikTok Shop / Creative Center", "TikTok", {"searchQueries": ["tiktok made me buy it"], "resultsPerPage": 20}),
-    ("meta-ads", "Instagram + Facebook Ads", "IG / FB Ads", {"searchQueries": ["dropshipping"], "resultsPerPage": 20}),
-    ("pinterest", "Pinterest Trends", "Pinterest", {"searchQueries": ["trending products"], "resultsPerPage": 20}),
-    ("trends", "Amazon Movers & Shakers + Google Trends", "Amazon / Google Trends", {"keywords": ["trending products"], "maxItems": 20}),
-    ("reddit", "Reddit niche subreddits", "Reddit", {"searches": ["CoolGadgetsPhone", "shutupandtakemymoney"], "maxItems": 20}),
+    (
+        "tiktok",
+        "TikTok Shop / Creative Center",
+        "TikTok",
+        {
+            "searchQueries": ["tiktok made me buy it"],
+            "searchSection": "/video",
+            "resultsPerPage": 20,
+        },
+    ),
+    (
+        "meta-ads",
+        "Instagram + Facebook Ads",
+        "IG / FB Ads",
+        {
+            "startUrls": [
+                {
+                    "url": "https://www.facebook.com/ads/library/?active_status=active"
+                    "&ad_type=all&country=ALL&q=dropshipping&search_type=keyword_unordered"
+                }
+            ],
+                "resultsLimit": 20,
+                # Detail fetch per ad so rows carry the creative `snapshot`
+                # (ad copy, images, video previews, destination link) instead
+                # of bare list-view metadata. Verified flag name, 2026-12.
+                "isDetailsPerAd": True,
+            },
+        ),
+    (
+        "pinterest",
+        "Pinterest Trends",
+        "Pinterest",
+        {"searchQueries": ["trending products"], "searchScope": "pins", "maxItems": 20},
+    ),
+    (
+        "trends",
+        "Amazon Movers & Shakers + Google Trends",
+        "Amazon / Google Trends",
+        {
+            "searchTerms": ["trending products", "tiktok made me buy it"],
+            "outputs": ["relatedQueries", "relatedTopics"],
+            "maxItems": 20,
+        },
+    ),
+    (
+        "reddit",
+        "Reddit niche subreddits",
+        "Reddit",
+        {
+            # Verified input schema (2026-12, actor rewritten 13 days prior):
+            # scrapeMode 'posts' is THE comment killer (comments only exist in
+            # 'comments' mode); maxPostsPerCommunity is the real cap. The old
+            # maxItems/includeMediaLinks fields do not exist on this actor.
+            "scrapeMode": "posts",
+            "startUrls": [
+                {"url": "https://www.reddit.com/r/shutupandtakemymoney/top/?t=week"},
+                {"url": "https://www.reddit.com/r/CoolGadgets/top/?t=week"},
+            ],
+            "maxPostsPerCommunity": 20,
+        },
+    ),
 ]
 
 
-def _normalize_row(r: dict, platform: str, source_key: str) -> dict | None:
-    name = as_str(r.get("product_name") or r.get("title") or r.get("productName"))
-    url = as_str(r.get("content_url") or r.get("url") or r.get("link") or r.get("video_url"))
-    if not name or not url:
-        return None
+_FB_AD_LIBRARY_URL = "https://www.facebook.com/ads/library/?id="
+
+
+def _fb_body_text(snap: dict) -> str:
+    """Ad copy from the creative snapshot (output schema: 'title, body, and
+    media'; body may be a dict with .text)."""
+    body = snap.get("body")
+    if isinstance(body, dict):
+        return as_str(body.get("text") or body.get("description"))
+    return as_str(body) or as_str(snap.get("text") or snap.get("description"))
+
+
+def _fb_caption_text(snap: dict) -> str:
+    cap = snap.get("caption")
+    if isinstance(cap, dict):
+        return as_str(cap.get("text") or cap.get("description"))
+    return as_str(cap)
+
+
+def _url_from_text(text: str) -> str:
+    m = re.search(r"https?://[^\s\"'<>]+", text or "")
+    return m.group(0) if m else ""
+
+
+def _fb_thumb_candidates(snap: dict) -> list:
+    """Image + video-preview + card URLs from the snapshot creatives.
+
+    Field names verified against the actor's real output (2026-12):
+    images[].originalImageUrl (or resizedImageUrl), videos[].videoPreviewImageUrl,
+    cards[].originalImageUrl. The schema leaves snapshot open ('other properties
+    may be included'), so both camelCase and snake_case spellings are accepted."""
+    cands: list = []
+
+    def _add(v) -> None:
+        v = as_str(v)
+        if v and v not in cands:
+            cands.append(v)
+
+    def _each(obj):
+        if isinstance(obj, (dict, str)):
+            obj = [obj]
+        return obj or []
+
+    for img in _each(snap.get("images")):
+        if isinstance(img, str):
+            _add(img)
+        elif isinstance(img, dict):
+            _add(
+                img.get("originalImageUrl")
+                or img.get("original_image_url")
+                or img.get("resizedImageUrl")
+                or img.get("resized_image_url")
+                or img.get("url")
+            )
+    for vid in _each(snap.get("videos")):
+        if isinstance(vid, str):
+            _add(vid)
+        elif isinstance(vid, dict):
+            _add(
+                vid.get("videoPreviewImageUrl")
+                or vid.get("video_preview_image_url")
+                or vid.get("preview_image_url")
+            )
+    for card in _each(snap.get("cards")):
+        if isinstance(card, str):
+            _add(card)
+        elif isinstance(card, dict):
+            _add(
+                card.get("originalImageUrl")
+                or card.get("original_image_url")
+                or card.get("resizedImageUrl")
+                or card.get("resized_image_url")
+                or card.get("url")
+            )
+    return cands
+
+
+def _normalize_meta_ads_row(r: dict, platform: str, source_key: str) -> tuple:
+    """Meta Ad Library rows are LIST-view metadata; the creative (ad copy,
+    media, destination link) lives in the nested `snapshot` object, populated
+    when per-ad detail fetching is enabled (input flag `isDetailsPerAd`).
+
+    Relaxed validator: product name is NOT mandatory — keep rows with (an
+    image or video preview) AND (link_url or ad body text).
+    Display name: snapshot title -> first line of ad body -> page name ->
+    "Meta Ad #{adArchiveID}".
+    Post URL: snapshot link_url -> Ad Library URL built from the ad id.
+    Store URL: snapshot linkUrl (or a URL inside caption).
+    Platform tag: publisher platforms as-is (Instagram placements come from
+    this same source)."""
+    snap = r.get("snapshot")
+    if not isinstance(snap, dict):
+        snap = {}
+    ad_id = as_str(r.get("adArchiveID") or r.get("adArchiveId") or r.get("adId"))
+    body_text = _fb_body_text(snap)
+    caption_text = _fb_caption_text(snap)
+    link_url = as_str(
+        snap.get("link_url") or snap.get("linkUrl") or r.get("link_url") or r.get("linkUrl")
+    )
+    thumbs = _fb_thumb_candidates(snap)
+    if not thumbs:
+        return None, "no_creative"
+    if not link_url and not body_text and not caption_text:
+        return None, "no_link_or_ad_copy"  # keep rule: creative AND (link | ad copy)
+    post_url = link_url or (f"{_FB_AD_LIBRARY_URL}{ad_id}" if ad_id else "")
+    if not post_url:
+        return None, "no_post_url"
+    product_url = (
+        as_str(snap.get("linkUrl") or snap.get("link_url"))
+        or _url_from_text(caption_text)
+        or as_str(r.get("linkUrl") or r.get("link_url"))
+    )
+    name = as_str(snap.get("title") or snap.get("page_name") or snap.get("pageName"))
+    if not name and body_text:
+        name = body_text.strip().splitlines()[0][:120]
+    if not name:
+        name = as_str(r.get("pageName"))
+    if not name:
+        name = f"Meta Ad #{ad_id}" if ad_id else ""
+    plat_field = (
+        snap.get("publisher_platforms")
+        or r.get("publisherPlatform")
+        or r.get("publisher_platforms")
+    )
+    if isinstance(plat_field, str):
+        plat_field = [plat_field]
+    platforms = [str(p).strip().lower() for p in (plat_field or []) if str(p).strip()] or [
+        "facebook"
+    ]
     now = time.time()
     return {
-        "id": as_str(r.get("id") or f"{source_key}:{url}"),
+        "id": as_str(r.get("id") or f"{source_key}:{ad_id or post_url}"),
         "product_name": name,
         "source_platform": platform,
         "source_key": source_key,
-        "content_url": url,
+        "content_url": post_url,
+        "product_url": product_url,
+        "platforms": platforms,
         "engagement_metrics": {
-            "views": as_num(r.get("views") or r.get("playCount") or r.get("videoPlayCount")),
-            "likes": as_num(r.get("likes") or r.get("diggCount")),
-            "comments": as_num(r.get("comments") or r.get("commentCount")),
-            "shares": as_num(r.get("shares") or r.get("shareCount")),
-            "sold_count": as_num(r.get("soldCount") or r.get("sold") or r.get("sales")),
+            "views": 0,
+            "likes": 0,
+            "comments": 0,
+            "shares": 0,
+            "sold_count": 0,
         },
-        "thumbnail_image_url": as_str(r.get("thumbnail_image_url") or r.get("thumbnailUrl") or r.get("imageUrl") or r.get("cover")),
-        "seller_info": as_str(r.get("seller_info") or r.get("authorName") or r.get("author")),
+        "thumbnail_image_url": thumbs[0],
+        "thumbnail_candidates": thumbs,
+        "seller_info": "",
         "keyword": as_str(r.get("keyword")),
         "date_scraped": now,
         "date_first_seen": now,
         "image_hash": None,
         "baseline_engagement_score": None,
+    }, None
+
+
+def _looks_like_image(url) -> bool:
+    u = str(url or "").lower().split("?")[0]
+    return any(u.endswith(ext) for ext in (".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif"))
+
+
+def _oembed_thumb(src: dict) -> str:
+    media = src.get("media") if isinstance(src.get("media"), dict) else {}
+    oembed = media.get("oembed") if isinstance(media.get("oembed"), dict) else {}
+    return as_str(oembed.get("thumbnail_url"))
+
+
+def _pinterest_thumb(src: dict) -> str:
+    """Pinterest pins carry an `images` size map (memo23 schema: original/large/…)."""
+    images = src.get("images")
+    if isinstance(images, dict):
+        return as_str(
+            images.get("original")
+            or images.get("large")
+            or images.get("url")
+            or images.get("medium")
+            or images.get("small")
+        )
+    return ""
+
+
+def _external_store_url(src: dict) -> str:
+    """contentUrl is the store/product link on external link-posts (Reddit
+    schema: 'what the post links to'), but never when it's a media mirror."""
+    u = as_str(src.get("contentUrl"))
+    if not u.startswith("http"):
+        return ""
+    host = u.split("/")[2].lower() if len(u.split("/")) > 2 else ""
+    if any(d in host for d in ("reddit.com", "redd.it", "redditstatic.com", "redditmedia.com")):
+        return ""
+    return u
+
+
+def _normalize_row_ex(r: dict, platform: str, source_key: str) -> tuple:
+    """Normalize one raw actor row -> (row | None, reject_reason | None).
+
+    Every rejection carries a structured reason code (surfaced per source in
+    the status table), never just a log line. Some actors nest post fields
+    (e.g. Reddit's post object) — top-level keys win."""
+    if source_key == "meta-ads":
+        return _normalize_meta_ads_row(r, platform, source_key)
+    if "postId" in r or "parentCommentId" in r:
+        return None, "comment_item"  # Reddit comment rows are not products
+    post = r.get("post") if isinstance(r.get("post"), dict) else {}
+    src = {**post, **r}
+    name = as_str(
+        src.get("product_name")
+        or src.get("title")
+        or src.get("productName")
+        or src.get("desc")
+        or src.get("caption")
+        or src.get("headline")
+        or src.get("postTitle")
+        or src.get("pageName")
+        or src.get("text")
+        or src.get("query")
+    )
+    url = as_str(
+        src.get("content_url")
+        or src.get("url")
+        or src.get("link")
+        or src.get("video_url")
+        or src.get("productUrl")
+        or src.get("webVideoUrl")
+        or src.get("shareUrl")
+        or src.get("postUrl")
+        or src.get("permalink")
+        or src.get("postLink")
+        or src.get("adLinkUrl")
+        or src.get("adSnapshotUrl")
+        or src.get("linkUrl")
+        or src.get("landingPageUrl")
+        or src.get("sourceUrl")
+    )
+    if not name:
+        body = as_str(src.get("body"))
+        if body:
+            name = body.strip().splitlines()[0][:120]
+    if not name or not url:
+        return None, "missing_name_or_url"
+    video_meta = src.get("videoMeta") if isinstance(src.get("videoMeta"), dict) else {}
+    slideshow = src.get("slideshowImageLinks")
+    if isinstance(slideshow, dict):
+        slideshow = [slideshow]
+    first_slide = (
+        slideshow[0] if isinstance(slideshow, list) and slideshow and isinstance(slideshow[0], dict) else {}
+    )
+    thumb = as_str(
+        src.get("thumbnail_image_url")
+        or src.get("thumbnailUrl")
+        or src.get("imageUrl")
+        or src.get("cover")
+        or src.get("thumbnail")
+        or _pinterest_thumb(src)
+        or video_meta.get("coverUrl")
+        or video_meta.get("originalCoverUrl")
+        or (src.get("url") if _looks_like_image(src.get("url")) else "")
+        or (src.get("contentUrl") if _looks_like_image(src.get("contentUrl")) else "")
+        or first_slide.get("tiktokLink")
+        or first_slide.get("downloadLink")
+        or _oembed_thumb(src)
+    )
+    thumb = unescape(thumb) if thumb else ""  # Reddit thumbs carry &amp; entities
+    now = time.time()
+    row = {
+        "id": as_str(src.get("id") or f"{source_key}:{url}"),
+        "product_name": name,
+        "source_platform": platform,
+        "source_key": source_key,
+        "content_url": url,
+        "product_url": as_str(
+            src.get("productUrl")
+            or src.get("product_url")
+            or src.get("storeUrl")
+            or src.get("link")
+            or _external_store_url(src)
+        ),
+        "engagement_metrics": {
+            "views": as_num(src.get("views") or src.get("playCount") or src.get("videoPlayCount")),
+            "likes": as_num(
+                src.get("likes")
+                or src.get("diggCount")
+                or src.get("upVotes")
+                or src.get("ups")
+                or src.get("saves")
+                or src.get("collectCount")
+                or src.get("reactions")
+                or src.get("score")
+            ),
+            "comments": as_num(
+                src.get("comments")
+                or src.get("commentCount")
+                or src.get("numberOfComments")
+                or src.get("commentsCount")
+                or src.get("numComments")
+            ),
+            "shares": as_num(
+                src.get("shares") or src.get("shareCount") or src.get("repin_count") or src.get("repins")
+            ),
+            "sold_count": as_num(
+                src.get("soldCount") or src.get("sold") or src.get("sales")
+                or src.get("itemsSold") or src.get("totalSold") or src.get("salesVolume")
+            ),
+        },
+        "thumbnail_image_url": thumb,
+        "thumbnail_candidates": [thumb] if thumb else [],
+        "seller_info": as_str(src.get("seller_info") or src.get("authorName") or src.get("author")),
+        "keyword": as_str(src.get("keyword")),
+        "date_scraped": now,
+        "date_first_seen": now,
+        "image_hash": None,
+        "baseline_engagement_score": None,
     }
+    return row, None
+
+
+def _normalize_row(r: dict, platform: str, source_key: str) -> dict | None:
+    row, _reason = _normalize_row_ex(r, platform, source_key)
+    return row
 
 
 def _load_baselines(data_dir: str) -> dict:
@@ -79,31 +467,179 @@ def _save_baselines(data_dir: str, baselines: dict) -> None:
         json.dump(baselines, f)
 
 
-def stage1_discover_trends(cfg: Config | None = None) -> list:
-    """Return Raw_Trend_Feed rows. Plain function — any trigger can call it."""
+# Per-source item-count fields, capped when a lightweight test limit is set.
+_LIMIT_KEYS = ("resultsPerPage", "resultsLimit", "maxItems", "maxPostsPerCommunity", "productsPerSearch")
+
+
+def _limited_input(run_input: dict, item_limit: int | None) -> dict:
+    """Cap each source's item-count field for lightweight test pulls.
+
+    With item_limit=None the configured input is returned unchanged (the
+    normal Run Research path)."""
+    out = dict(run_input)
+    if not item_limit:
+        return out
+    for key in _LIMIT_KEYS:
+        if key in out:
+            try:
+                out[key] = max(1, min(int(out[key]), int(item_limit)))
+            except (TypeError, ValueError):
+                out[key] = int(item_limit)
+    return out
+
+
+def _effective_item_limit(effective_input: dict, item_limit: int | None) -> int:
+    """Our own per-source item cap, enforced in the pipeline immediately
+    after fetching for EVERY source. Actor params are a cost optimization;
+    this slice is the correctness guarantee (an actor can balloon items —
+    e.g. Reddit comments arriving as dataset rows)."""
+    vals = []
+    for key in _LIMIT_KEYS:
+        if key in effective_input:
+            try:
+                vals.append(int(effective_input[key]))
+            except (TypeError, ValueError):
+                pass
+    if vals:
+        return max(1, min(vals))
+    return max(1, int(item_limit)) if item_limit else 100
+
+
+def stage1_discover_trends(
+    cfg: Config | None = None, item_limit: int | None = None, force_mock: bool = False
+) -> list:
+    """Return Raw_Trend_Feed rows. Plain function — any trigger can call it.
+
+    item_limit caps results per source (used by the Discovery-only test's
+    dropdown); None keeps the configured per-source limits (Run Research).
+    force_mock / USE_MOCK_DISCOVERY runs the local fixture with ZERO external
+    calls (instant, $0) through the same normalize path."""
     cfg = cfg or get_config()
     mode = pipeline_mode(cfg)
     raw: list = []
     signals: list = []
 
-    if mode == "demo":
+    if _mock_enabled(force_mock):
+        fixture = _load_mock_fixture()
+        signals = list(fixture.get("signals") or [])
+        status_rows = []
+        for key, label, platform, _run_input in SOURCES:
+            items = [r for r in (fixture.get(key) or []) if isinstance(r, dict)]
+            reject_reasons: dict = {}
+            kept = 0
+            sample_keys = sorted(str(k) for k in items[0].keys())[:16] if items else []
+            for r in items:
+                row, reason = _normalize_row_ex(r, platform, key)
+                if row:
+                    raw.append(row)
+                    kept += 1
+                else:
+                    code = reason or "unknown"
+                    reject_reasons[code] = reject_reasons.get(code, 0) + 1
+            status_rows.append(
+                {
+                    "key": key,
+                    "label": label,
+                    "platform": platform,
+                    "actor": "MOCK · discovery_mock_data.json",
+                    "input": {"mock": True},
+                    "raw": len(items),
+                    "kept": kept,
+                    "sample_keys": sample_keys,
+                    "error": "" if items else "no mock rows for this source",
+                    "rejection_reasons": [
+                        {"reason": k, "count": v}
+                        for k, v in sorted(reject_reasons.items(), key=lambda kv: -kv[1])
+                    ],
+                    "status": "ok" if kept else ("ok_empty" if items else "failed"),
+                }
+            )
+    elif mode == "demo":
         run_idx = next_demo_run_idx(cfg.data_dir)
         raw = generate_demo_raw_items(run_idx)
+        if item_limit:
+            raw = raw[: max(1, int(item_limit))]
         signals = demo_trend_signals()
+        status_rows = [
+            {
+                "key": "demo",
+                "label": "Demo catalog (synthetic)",
+                "platform": "DEMO",
+                "actor": "—",
+                "input": {},
+                "raw": len(raw),
+                "kept": len(raw),
+                "sample_keys": [],
+                "error": "",
+                "rejection_reasons": [],
+                "status": "ok" if raw else "ok_empty",
+            }
+        ]
     else:
-        for key, _label, platform, run_input in SOURCES:
+        status_rows = []
+        for key, label, platform, run_input in SOURCES:
             actor = cfg.actors.get(key)
+            effective_input = _limited_input(run_input, item_limit)
+            entry = {
+                "key": key,
+                "label": label,
+                "platform": platform,
+                "actor": actor or "—",
+                "input": effective_input,
+                "raw": 0,
+                "kept": 0,
+                "sample_keys": [],
+                "error": "",
+                "rejection_reasons": [],
+            }
             if not actor:
+                entry["error"] = "no actor configured"
+                entry["status"] = "failed"
+                status_rows.append(entry)
                 continue
             try:
-                items = run_actor(cfg.apify_token, actor, dict(run_input))
+                items = run_actor(cfg.apify_token, actor, effective_input)
+                # Actor caps are a cost optimization; OUR slice is the
+                # correctness guarantee (applies to every source, always).
+                items = items[: _effective_item_limit(effective_input, item_limit)]
+                entry["raw"] = len(items)
+                if items:
+                    first = items[0] if isinstance(items[0], dict) else {}
+                    entry["sample_keys"] = sorted(str(k) for k in first.keys())[:16]
+                reject_reasons: dict = {}
                 for r in items:
-                    row = _normalize_row(r, platform, key)
+                    row, reason = _normalize_row_ex(r, platform, key)
                     if row:
                         raw.append(row)
+                        entry["kept"] += 1
+                    else:
+                        code = reason or "unknown"
+                        reject_reasons[code] = reject_reasons.get(code, 0) + 1
+                entry["rejection_reasons"] = [
+                    {"reason": k, "count": v}
+                    for k, v in sorted(reject_reasons.items(), key=lambda kv: -kv[1])
+                ]
             except Exception as err:
                 # NEVER mix synthetic rows into a live feed — record and move on.
-                print(f"[stage1] {key}: {redact_secrets(str(err))}")
+                entry["error"] = redact_secrets(str(err))[:300]
+                print(f"[stage1] {key}: {entry['error']}")
+            # Bug-3 status semantics: ok (fetched AND >=1 kept), ok_empty
+            # (fetched fine, everything rejected — carries rejection_reasons),
+            # failed (actor error / zero rows / timeout, with error detail).
+            if entry["error"]:
+                entry["status"] = "failed"
+            elif not entry["raw"]:
+                entry["status"] = "failed"
+                entry["error"] = "no rows returned"
+            elif entry["kept"]:
+                entry["status"] = "ok"
+            else:
+                entry["status"] = "ok_empty"
+                if not entry["rejection_reasons"]:
+                    entry["rejection_reasons"] = [{"reason": "unknown", "count": entry["raw"]}]
+            status_rows.append(entry)
+    global LAST_SOURCE_STATUS
+    LAST_SOURCE_STATUS = status_rows
 
     # Growth baselines: first-seen engagement snapshot per row (persisted so
     # later runs measure delta-against-baseline, not volume).

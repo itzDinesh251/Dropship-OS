@@ -17,11 +17,11 @@ class Config:
     apify_token: str | None = field(default_factory=lambda: _env("APIFY_TOKEN"))
     actors: dict = field(
         default_factory=lambda: {
-            "tiktok": _env("APIFY_TIKTOK_ACTOR", "clockwork~tiktok-shop-scraper"),
+            "tiktok": _env("APIFY_TIKTOK_ACTOR", "clockworks~tiktok-scraper"),
             "meta-ads": _env("APIFY_META_ADS_ACTOR", "apify~facebook-ads-scraper"),
-            "pinterest": _env("APIFY_PINTEREST_ACTOR", "apify~pinterest-scraper"),
-            "reddit": _env("APIFY_REDDIT_ACTOR", "trudax~reddit-scraper"),
-            "trends": _env("APIFY_TRENDS_ACTOR", "epctex~google-trends-scraper"),
+            "pinterest": _env("APIFY_PINTEREST_ACTOR", "memo23~pinterest-search-scraper"),
+            "reddit": _env("APIFY_REDDIT_ACTOR", "apify~reddit-scraper"),
+            "trends": _env("APIFY_TRENDS_ACTOR", "axiomworks~google-trends-scraper"),
             "amazon": _env("APIFY_AMAZON_ACTOR", "junglee~amazon-crawler"),
         }
     )

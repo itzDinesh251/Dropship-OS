@@ -1,0 +1,152 @@
+{
+  "comment": "Mock discovery fixture — RAW rows in each actor's real output shape (schemas verified 2026-12). Used by USE_MOCK_DISCOVERY=true / the 'Load Mock Data' button: zero external calls, full normalize->score->persist->UI path. Thumbnails are picsum.photos seeds (browser-side only; no scraper cost).",
+  "signals": [
+    {"keyword": "neck fan", "momentum": 88},
+    {"keyword": "sunset lamp", "momentum": 76},
+    {"keyword": "mini blender", "momentum": 81},
+    {"keyword": "moon lamp", "momentum": 54},
+    {"keyword": "cable organizer", "momentum": 47},
+    {"keyword": "smart mug", "momentum": 62},
+    {"keyword": "ice roller", "momentum": 58}
+  ],
+  "tiktok": [
+    {
+      "id": "7301000000000000001",
+      "text": "Portable neck fan that actually works! #tiktokmademebuyit #musthaves #fyp",
+      "webVideoUrl": "https://www.tiktok.com/@coolfinds/video/7301000000000000001",
+      "videoMeta": {"coverUrl": "https://picsum.photos/seed/neckfan/480/360", "width": 1080, "height": 1920, "duration": 18},
+      "diggCount": 145000, "playCount": 2300000, "commentCount": 1893, "shareCount": 8210, "collectCount": 24000,
+      "keyword": "neck fan"
+    },
+    {
+      "id": "7301000000000000002",
+      "text": "The mini blender everyone is obsessed with #kitchenfinds #amazonfinds",
+      "webVideoUrl": "https://www.tiktok.com/@kitchenhacks/video/7301000000000000002",
+      "videoMeta": {"coverUrl": "https://picsum.photos/seed/miniblender/480/360", "width": 1080, "height": 1920, "duration": 24},
+      "diggCount": 89000, "playCount": 1500000, "commentCount": 1204, "shareCount": 5300, "collectCount": 18100,
+      "keyword": "mini blender"
+    },
+    {
+      "id": "7301000000000000003",
+      "text": "Sunset projector lamp = instant cozy room #roomdecor #aesthetic",
+      "webVideoUrl": "https://www.tiktok.com/@roominspo/video/7301000000000000003",
+      "videoMeta": {"coverUrl": "https://picsum.photos/seed/sunsetlamp/480/360", "width": 1080, "height": 1920, "duration": 15},
+      "diggCount": 61200, "playCount": 940000, "commentCount": 733, "shareCount": 3900, "collectCount": 12500,
+      "keyword": "sunset lamp"
+    }
+  ],
+  "reddit": [
+    {
+      "id": "1mockmoonlamp",
+      "url": "https://www.reddit.com/r/shutupandtakemymoney/comments/1mockmoonlamp/magnetic_levitating_moon_lamp/",
+      "title": "Magnetic levitating moon lamp",
+      "body": "Spins silently in mid-air. Best desk gadget I own.",
+      "authorName": "gadgetfan_99",
+      "communityName": "shutupandtakemymoney",
+      "score": 4127, "commentCount": 212, "upvoteRatio": 0.98,
+      "contentUrl": "https://i.redd.it/mock-moonlamp.jpg",
+      "postHint": "image",
+      "thumbnailUrl": "https://preview.redd.it/mock-moonlamp.jpg?width=140&amp;height=117",
+      "keyword": "moon lamp"
+    },
+    {
+      "id": "1mockcablebox",
+      "url": "https://www.reddit.com/r/CoolGadgets/comments/1mockcablebox/magnetic_cable_organizer_box/",
+      "title": "Magnetic cable organizer box",
+      "body": "Finally cleaned up the desk spaghetti.",
+      "authorName": "tidydesk",
+      "communityName": "CoolGadgets",
+      "score": 2210, "commentCount": 98, "upvoteRatio": 0.95,
+      "contentUrl": "https://shop.example.com/products/magnetic-cable-organizer",
+      "postHint": "link",
+      "thumbnailUrl": "https://preview.redd.it/mock-cablebox.jpg?width=140&amp;height=117",
+      "keyword": "cable organizer"
+    },
+    {
+      "id": "1mocksmartmug",
+      "url": "https://www.reddit.com/r/shutupandtakemymoney/comments/1mocksmartmug/self_stirring_smart_mug/",
+      "title": "Self-stirring smart mug",
+      "body": "One button, zero spoon.",
+      "authorName": "coffeenerd",
+      "communityName": "shutupandtakemymoney",
+      "score": 980, "commentCount": 41, "upvoteRatio": 0.92,
+      "contentUrl": "https://i.redd.it/mock-mug.jpg",
+      "postHint": "image",
+      "thumbnailUrl": "https://preview.redd.it/mock-mug.jpg?width=140&amp;height=117",
+      "keyword": "smart mug"
+    }
+  ],
+  "pinterest": [
+    {
+      "id": "pin_mock_sunset",
+      "url": "https://www.pinterest.com/pin/1000000000000000001/",
+      "title": "Sunset projector lamp aesthetic room decor",
+      "description": "This sunset lamp went viral for a reason — instant cozy.",
+      "link": "https://sunsetlamps.example.com/products/sunset-projector",
+      "repin_count": 12400,
+      "images": {"original": "https://picsum.photos/seed/sunsetpin/480/360", "large": "https://picsum.photos/seed/sunsetpin/360/270"},
+      "pinner": {"username": "homedecorfinds"},
+      "keyword": "sunset lamp"
+    },
+    {
+      "id": "pin_mock_neckfan",
+      "url": "https://www.pinterest.com/pin/1000000000000000002/",
+      "title": "Portable neck fan summer essentials",
+      "description": "Hands-free cooling for commutes and theme parks.",
+      "link": "https://coolbreezegear.example.com/products/neck-fan",
+      "repin_count": 8200,
+      "images": {"original": "https://picsum.photos/seed/neckfanpin/480/360"},
+      "pinner": {"username": "summerfinds"},
+      "keyword": "neck fan"
+    }
+  ],
+  "meta-ads": [
+    {
+      "adArchiveID": "123456789012345",
+      "pageName": "GlowGadgets",
+      "publisherPlatform": ["facebook", "instagram"],
+      "isActive": true,
+      "snapshot": {
+        "title": "The mini blender that broke the internet",
+        "body": {"text": "The mini blender that broke the internet. Free shipping today."},
+        "link_url": "https://glowgadgets.example.com/products/mini-blender",
+        "linkUrl": "https://glowgadgets.example.com/products/mini-blender",
+        "images": [{"originalImageUrl": "https://picsum.photos/seed/miniblenderad/480/360"}]
+      },
+      "keyword": "mini blender"
+    },
+    {
+      "adArchiveID": "223456789012345",
+      "pageName": "BeautyFindsCo",
+      "publisherPlatform": ["facebook", "instagram"],
+      "isActive": true,
+      "snapshot": {
+        "title": "Glow ice roller — the depuffing hack everyone is copying",
+        "body": {"text": "Glow ice roller — the depuffing hack everyone is copying."},
+        "link_url": "https://beautyfinds.example.com/products/glow-ice-roller",
+        "videos": [{"videoPreviewImageUrl": "https://picsum.photos/seed/iceroller/480/360"}]
+      },
+      "keyword": "ice roller"
+    }
+  ],
+  "trends": [
+    {
+      "type": "relatedQueries",
+      "searchTerms": ["trending products"],
+      "geo": "US",
+      "query": "portable neck fan",
+      "value": 100,
+      "sourceUrl": "https://trends.google.com/trends/explore?q=portable%20neck%20fan",
+      "keyword": "neck fan"
+    },
+    {
+      "type": "relatedQueries",
+      "searchTerms": ["trending products"],
+      "geo": "US",
+      "query": "sunset projector lamp",
+      "value": 86,
+      "sourceUrl": "https://trends.google.com/trends/explore?q=sunset%20projector%20lamp",
+      "keyword": "sunset lamp"
+    }
+  ]
+}
