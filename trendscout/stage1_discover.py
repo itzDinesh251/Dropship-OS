@@ -38,7 +38,7 @@ LAST_SOURCE_STATUS: list = []
 #   meta-ads  apify~facebook-ads-scraper       startUrls (Ad Library search URL)/resultsLimit
 #   pinterest memo23~pinterest-search-scraper  searchQueries/searchScope/maxItems
 #   trends    axiomworks~google-trends-scraper searchTerms/outputs/maxItems
-#   reddit    apify~reddit-scraper             startUrls (subreddit top URLs)/includeMediaLinks/maxItems
+#   reddit    apify~reddit-scraper             scrapeMode=posts (kills comments)/startUrls/maxPostsPerCommunity
 SOURCES = [
     (
         "tiktok",
@@ -89,12 +89,16 @@ SOURCES = [
         "Reddit niche subreddits",
         "Reddit",
         {
+            # Verified input schema (2026-12, actor rewritten 13 days prior):
+            # scrapeMode 'posts' is THE comment killer (comments only exist in
+            # 'comments' mode); maxPostsPerCommunity is the real cap. The old
+            # maxItems/includeMediaLinks fields do not exist on this actor.
+            "scrapeMode": "posts",
             "startUrls": [
                 {"url": "https://www.reddit.com/r/shutupandtakemymoney/top/?t=week"},
                 {"url": "https://www.reddit.com/r/CoolGadgets/top/?t=week"},
             ],
-            "includeMediaLinks": True,
-            "maxItems": 20,
+            "maxPostsPerCommunity": 20,
         },
     ),
 ]
@@ -275,6 +279,8 @@ def _normalize_row_ex(r: dict, platform: str, source_key: str) -> tuple:
     (e.g. Reddit's post object) — top-level keys win."""
     if source_key == "meta-ads":
         return _normalize_meta_ads_row(r, platform, source_key)
+    if "postId" in r or "parentCommentId" in r:
+        return None, "comment_item"  # Reddit comment rows are not products
     post = r.get("post") if isinstance(r.get("post"), dict) else {}
     src = {**post, **r}
     name = as_str(
@@ -306,15 +312,31 @@ def _normalize_row_ex(r: dict, platform: str, source_key: str) -> tuple:
         or src.get("landingPageUrl")
         or src.get("sourceUrl")
     )
+    if not name:
+        body = as_str(src.get("body"))
+        if body:
+            name = body.strip().splitlines()[0][:120]
     if not name or not url:
         return None, "missing_name_or_url"
+    video_meta = src.get("videoMeta") if isinstance(src.get("videoMeta"), dict) else {}
+    slideshow = src.get("slideshowImageLinks")
+    if isinstance(slideshow, dict):
+        slideshow = [slideshow]
+    first_slide = (
+        slideshow[0] if isinstance(slideshow, list) and slideshow and isinstance(slideshow[0], dict) else {}
+    )
     thumb = as_str(
         src.get("thumbnail_image_url")
         or src.get("thumbnailUrl")
         or src.get("imageUrl")
         or src.get("cover")
         or src.get("thumbnail")
+        or video_meta.get("coverUrl")
+        or video_meta.get("originalCoverUrl")
         or (src.get("url") if _looks_like_image(src.get("url")) else "")
+        or (src.get("contentUrl") if _looks_like_image(src.get("contentUrl")) else "")
+        or first_slide.get("tiktokLink")
+        or first_slide.get("downloadLink")
         or _oembed_thumb(src)
     )
     thumb = unescape(thumb) if thumb else ""  # Reddit thumbs carry &amp; entities
@@ -334,6 +356,7 @@ def _normalize_row_ex(r: dict, platform: str, source_key: str) -> tuple:
                 or src.get("upVotes")
                 or src.get("ups")
                 or src.get("saves")
+                or src.get("collectCount")
                 or src.get("reactions")
                 or src.get("score")
             ),
@@ -385,7 +408,7 @@ def _save_baselines(data_dir: str, baselines: dict) -> None:
 
 
 # Per-source item-count fields, capped when a lightweight test limit is set.
-_LIMIT_KEYS = ("resultsPerPage", "resultsLimit", "maxItems", "productsPerSearch")
+_LIMIT_KEYS = ("resultsPerPage", "resultsLimit", "maxItems", "maxPostsPerCommunity", "productsPerSearch")
 
 
 def _limited_input(run_input: dict, item_limit: int | None) -> dict:

@@ -242,6 +242,12 @@ def test_actor_registry_matches_verified_apify_store():
     assert inputs["pinterest"]["searchScope"] == "pins"
     assert inputs["trends"]["searchTerms"]
     assert inputs["reddit"]["startUrls"][0]["url"].startswith("https://www.reddit.com/r/")
+    # Verified schema (2026-12): scrapeMode 'posts' is the comment killer and
+    # maxPostsPerCommunity is the real cap — maxItems/includeMediaLinks and
+    # crawlComments/maxComments/maxPostCount do NOT exist on this actor.
+    assert inputs["reddit"]["scrapeMode"] == "posts"
+    assert inputs["reddit"]["maxPostsPerCommunity"] == 20
+    assert "includeMediaLinks" not in inputs["reddit"] and "maxItems" not in inputs["reddit"]
     assert set(inputs) == {"tiktok", "meta-ads", "pinterest", "trends", "reddit"}
 
 
@@ -775,3 +781,62 @@ def test_status_chips_are_visually_distinct(tmp_path, monkeypatch):
     assert "chip warn'>ok · empty" in html_out  # amber
     assert "chip bad>failed" in html_out  # red
     assert "no_creative" in html_out
+
+
+def test_reddit_comment_rows_rejected_with_clear_reason():
+    from trendscout.stage1_discover import _normalize_row_ex
+
+    row, reason = _normalize_row_ex(
+        {
+            "postId": "abc",
+            "parentCommentId": None,
+            "depth": 0,
+            "body": "nice!",
+            "url": "https://www.reddit.com/r/x/comments/1/-/c1",
+        },
+        "Reddit",
+        "reddit",
+    )
+    assert row is None and reason == "comment_item"
+
+
+def test_tiktok_cover_from_video_meta_and_body_name_fallback():
+    from trendscout.stage1_discover import _normalize_row_ex
+
+    row, reason = _normalize_row_ex(
+        {
+            "id": "vid1",
+            "text": "Want it? #tiktokshop",
+            "webVideoUrl": "https://www.tiktok.com/@u/video/1",
+            "videoMeta": {"coverUrl": "https://cdn.example.com/cover.jpg", "width": 1080},
+            "diggCount": 10,
+            "collectCount": 4,
+        },
+        "TikTok",
+        "tiktok",
+    )
+    assert reason is None
+    assert row["thumbnail_image_url"] == "https://cdn.example.com/cover.jpg"  # videoMeta.coverUrl
+    assert row["engagement_metrics"]["likes"] == 10
+
+    row2, _ = _normalize_row_ex(
+        {
+            "webVideoUrl": "https://www.tiktok.com/@u/video/2",
+            "body": "First body line\nsecond",
+            "slideshowImageLinks": [{"tiktokLink": "https://cdn.example.com/s1.jpg"}],
+            "collectCount": 7,
+        },
+        "TikTok",
+        "tiktok",
+    )
+    assert row2["product_name"] == "First body line"  # body fallback (comments pre-rejected)
+    assert row2["thumbnail_image_url"] == "https://cdn.example.com/s1.jpg"  # slideshow cover
+    assert row2["engagement_metrics"]["likes"] == 7  # collectCount -> likes
+
+
+def test_item_limit_caps_max_posts_per_community():
+    from trendscout.stage1_discover import _limited_input
+
+    out = _limited_input({"scrapeMode": "posts", "maxPostsPerCommunity": 20}, 2)
+    assert out["maxPostsPerCommunity"] == 2
+    assert out["scrapeMode"] == "posts"

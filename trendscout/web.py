@@ -478,9 +478,9 @@ def _review_cards(rows: list) -> str:
 
 _PLACEHOLDER = (
     "data:image/svg+xml;utf8,"
-    "%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='160'%3E"
-    "%3Crect width='240' height='160' fill='%2323263a'/%3E"
-    "%3Ctext x='50%25' y='50%25' font-size='13' fill='%239aa'%3Eimage unavailable%3C/text%3E"
+    "%3Csvg xmlns='http://www.w3.org/2000/svg' width='800' height='200'%3E"
+    "%3Crect width='800' height='200' fill='%2323263a'/%3E"
+    "%3Ctext x='50%25' y='50%25' font-size='18' fill='%239aa'%3Eimage unavailable%3C/text%3E"
     "%3C/svg%3E"
 )
 
@@ -603,18 +603,13 @@ def _disc_test_html(state: dict) -> str:
                 status = f"<span class=chip bad>failed</span> {esc(err)}"
             elif st == "ok_empty":
                 status = "<span class='chip warn'>ok · empty</span>"
+                keys = ", ".join(str(k) for k in (s.get("sample_keys") or [])[:12])
+                note = f"— all {esc(str(s.get('raw', 0)))} rows rejected"
                 if rej:
-                    status += (
-                        f" <span class=muted>— all {esc(str(s.get('raw', 0)))} rows"
-                        f" rejected: {_rej_parts()}</span>"
-                    )
-                else:
-                    keys = ", ".join(str(k) for k in (s.get("sample_keys") or [])[:12])
-                    status += (
-                        f" <span class=muted>— all {esc(str(s.get('raw', 0)))} rows rejected"
-                        + (f" — first item keys: {esc(keys)}" if keys else "")
-                        + "</span>"
-                    )
+                    note += f": {_rej_parts()}"
+                if keys:
+                    note += f" — first item keys: {esc(keys)}"
+                status += f" <span class=muted>{note}</span>"
             else:
                 status = "<span class='chip ok'>ok</span>"
                 if rej_total:
@@ -713,9 +708,9 @@ def _disc_grid_html(hist: dict) -> str:
             "</div>"
         )
     body = "".join(cards) or (
-        "<p class=muted>No saved candidates yet — run <b>Run Research</b>. "
-        "(Live runs persist here; the Discovery-only test writes nothing to "
-        "the candidate store.)</p>"
+        "<p class=muted>No saved candidates yet — run <b>Run Research</b> to fill this "
+        "grid. The <b>Discovery-only test</b> shows its cards in the panel above and, "
+        "by design, writes nothing to the candidate store.</p>"
     )
     return (
         "<div class=card><h2>&#128202; Discovery results "
