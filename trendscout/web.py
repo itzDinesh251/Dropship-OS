@@ -231,7 +231,7 @@ _SCRIPT = (
     'document.querySelectorAll("#discGrid .gcard").forEach(el=>{el.hidden=rep||!!(run&&el.dataset.run!==run)||(!!src&&!(el.dataset.source||"").includes(src));});'
     'document.querySelectorAll("#discGrid [data-role=report]").forEach(el=>{el.hidden=!rep||!!(run&&el.dataset.run!==run);});'
     'document.querySelectorAll("#discGrid .rungroup").forEach(g=>{g.hidden=!Array.from(g.querySelectorAll(".gcard,[data-role=report]")).some(el=>!el.hidden);});'
-    'document.querySelectorAll("#discGrid details.day").forEach(d=>{d.hidden=!Array.from(d.querySelectorAll(".gcard,[data-role=report]")).some(el=>!el.hidden);});const ge=document.getElementById("gEmpty");if(ge){ge.hidden=Array.from(document.querySelectorAll("#discGrid .gcard,#discGrid [data-role=report]")).some(el=>!el.hidden);}}'
+    'document.querySelectorAll("#discGrid details.day").forEach(d=>{d.hidden=!Array.from(d.querySelectorAll(".gcard,[data-role=report]")).some(el=>!el.hidden);});const ge=document.getElementById("gEmpty");if(ge){const all=Array.from(document.querySelectorAll("#discGrid .gcard,#discGrid [data-role=report]"));ge.hidden=!all.length||all.some(el=>!el.hidden);}}'
     'function pSrc(btn,src){pick(btn);const rep=src==="report";'
     'const gr=document.getElementById("discPanelGrid"),rp=document.getElementById("discPanelReport");'
     'if(rp){rp.hidden=!rep;}if(gr){gr.hidden=rep;gr.querySelectorAll(".gcard").forEach(el=>{el.hidden=rep||!(el.dataset.source||"").includes(src);});const pe=document.getElementById("pEmpty");if(pe){pe.hidden=rep||Array.from(gr.querySelectorAll(".gcard")).some(el=>!el.hidden);}}}'
