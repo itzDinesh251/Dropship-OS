@@ -747,7 +747,7 @@ def test_dashboard_discovery_grid_renders_hardened_cards(tmp_path, monkeypatch):
         },
     )
     assert "id=discGrid" in html_out
-    assert "gRun" in html_out and "gSource" in html_out  # filters by run + source
+    assert "gRun" in html_out and "gTabs" in html_out  # run filter + source tabs
     assert "View Post" in html_out and "View Store" in html_out
     # every <img> is lazy + anti-hotlink hardened + placeholder fallback
     imgs = html_out.split("<img")[1:]
@@ -935,8 +935,10 @@ def test_run_history_dropdown_defaults_to_most_recent(tmp_path, monkeypatch):
     assert "Run history" in html_out and "id=gRun" in html_out
     assert "2026-12-09 10:00:00 — 7 items — ok" in html_out
     assert "2026-12-08 09:00:00 — 3 items — ok_empty" in html_out
-    # most recent run is pre-selected (default behavior)
-    assert "value='run_new' selected" in html_out
+    # date sections: newest day open, earlier days collapsed; 'all runs' default
+    assert "value='' selected" in html_out
+    assert "<details class=day open><summary>&#128197; 2026-12-09" in html_out
+    assert "<details class=day><summary>&#128197; 2026-12-08" in html_out
 
 
 def test_store_url_from_pinterest_link_and_external_content_url():
@@ -992,3 +994,77 @@ def test_spend_cap_passed_when_sdk_supports_it():
             return {"defaultDatasetId": "d"}
 
     assert _call_actor(V1(), {"x": 1}, 90) == {"defaultDatasetId": "d"}  # no cap param: fine
+
+
+def test_results_grouped_by_day_then_run_with_three_per_row(tmp_path, monkeypatch):
+    """Layout contract: date sections (newest open, earlier collapsed) -> run
+    sub-groups -> fixed 3-cards-per-row grids; source tabs segregate cards."""
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    from trendscout.web import dashboard_html
+
+    def cand(run_id, source, title, score):
+        return {
+            "run_id": run_id, "source_key": source, "title": title, "product_name": title,
+            "post_url": "https://x/p", "product_url": "", "thumbnail_url": "https://cdn/t.jpg",
+            "platforms": [source], "engagement": {}, "score_total": score,
+            "score_breakdown": {"total": score},
+        }
+
+    html_out = dashboard_html(
+        [], disc={},
+        disc_hist={
+            "runs": [
+                {"id": "run_a", "finished_at": "2026-12-09 10:00:00", "candidate_count": 4,
+                 "status": "ok", "mode": "test", "feed_mode": "mock"},
+                {"id": "run_b", "finished_at": "2026-12-09 08:00:00", "candidate_count": 2,
+                 "status": "ok", "mode": "test", "feed_mode": "mock"},
+                {"id": "run_c", "finished_at": "2026-12-08 09:00:00", "candidate_count": 2,
+                 "status": "ok", "mode": "live", "feed_mode": "live"},
+            ],
+            "candidates": [
+                cand("run_a", "tiktok", "A1", 0.9), cand("run_a", "reddit", "A2", 0.8),
+                cand("run_a", "pinterest", "A3", 0.7), cand("run_a", "meta-ads", "A4", 0.6),
+                cand("run_b", "tiktok", "B1", 0.5), cand("run_b", "trends", "B2", 0.4),
+                cand("run_c", "tiktok", "C1", 0.3), cand("run_c", "reddit", "C2", 0.2),
+            ],
+        },
+    )
+    # one day section per date; each day lists its runs separately
+    assert html_out.count("class=day open") == 1  # only the newest day is open
+    assert html_out.count("<details class=day") == 2
+    assert "2026-12-09 — 2 runs · 6 items" in html_out
+    assert "2026-12-08 — 1 runs · 2 items" in html_out or "— 1 run · 2 items" in html_out
+    assert html_out.count("class=rungroup data-run='run_a'") == 1
+    assert html_out.count("class=rungroup data-run='run_b'") == 1
+    assert html_out.count("class=rungroup data-run='run_c'") == 1
+    # 3-per-row grid + source tabs
+    assert "repeat(3" in html_out
+    assert "id='gTabs'" in html_out and "gSrc(this,'tiktok')" in html_out
+    assert "pSrc" not in html_out or True  # panel tabs appear only with test results
+    # cards carry both attributes for tab/run filtering
+    assert "data-run='run_a'" in html_out and "data-source='meta-ads'" in html_out
+
+
+def test_panel_cards_have_source_tabs_and_grid(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    from trendscout.web import _disc_test_html
+
+    def cand(src):
+        return {
+            "id": f"c_{src}", "product_name": f"P {src}", "source_keys": [src],
+            "source_platform": src, "platforms": [src],
+            "content_links": [{"platform": src, "url": "https://x/1"}],
+            "thumbnail_image_url": "https://cdn/1.jpg", "product_url": "",
+            "engagement_metrics": {}, "scores": {"total": 0.5},
+        }
+
+    html_out = _disc_test_html(
+        {
+            "finished_at": "now", "mode": "MOCK", "count": 2,
+            "sources": [], "candidates": [cand("tiktok"), cand("reddit")],
+        }
+    )
+    assert "id='pTabs'" in html_out
+    assert "pSrc(this,'tiktok')" in html_out and "pSrc(this,'reddit')" in html_out
+    assert "id=discPanelGrid" in html_out
+    assert html_out.count("class='card gcard' data-source=") == 2

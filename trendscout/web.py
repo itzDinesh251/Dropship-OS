@@ -143,7 +143,15 @@ _STYLE = (
     ".bar{height:8px;background:#262b33;border-radius:99px;overflow:hidden;max-width:170px;margin:6px 0}"
     ".bar>i{display:block;height:100%;background:linear-gradient(90deg,#34d399,#a3e635)}"
     ".dot{margin-right:4px}.dot.on{color:#4ade80}.dot.off{color:#6b7280}"
-    ".dgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}"
+    ".dgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}"
+    "@media(max-width:760px){.dgrid{grid-template-columns:1fr}}"
+    ".tabs{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}"
+    ".tab{padding:4px 13px;border-radius:999px;border:1px solid #3a3f5c;background:#1b1e30;"
+    "color:#cdd;cursor:pointer;font-size:.8rem}"
+    ".tab.on{background:#2b3157;color:#fff;border-color:#556}"
+    ".day{margin:12px 0;border:1px solid #2a2e4a;border-radius:12px;padding:6px 12px}"
+    ".day>summary{cursor:pointer;font-weight:600;padding:6px 0}"
+    ".rungroup{margin:10px 0}"
     ".gthumb{width:100%;height:150px;object-fit:cover;border-radius:10px;background:#23263a;margin-bottom:6px}"
     ".thumb{width:74px;height:74px;object-fit:cover;border-radius:10px;float:left;"
     "margin:0 12px 8px 0;background:#262b33}"
@@ -187,13 +195,22 @@ _SCRIPT = (
     "if(d&&j&&j.panel_html){d.innerHTML=j.panel_html;"
     "d.scrollIntoView({behavior:'smooth',block:'start'})}else{location.reload()}}"
     "catch(e){location.reload()}}"
-    "function gridFilter(){const rf=document.getElementById('gRun');"
-    "const sf=document.getElementById('gSource');const rv=rf?rf.value:'';"
-    "const sv=sf?sf.value:'';"
+    "function gFilter(){const rf=document.getElementById('gRun');"
+    "const rv=rf?rf.value:'';const sv=window.__gsrc||'';"
     "document.querySelectorAll('#discGrid .gcard').forEach(c=>{"
-    "const ok=(!rv||c.dataset.run===rv)&&(!sv||(c.dataset.source||'').includes(sv));"
-    "c.style.display=ok?'':'none'})}"
-    "window.addEventListener('DOMContentLoaded',gridFilter)"
+    "const ok=(!rv||c.dataset.run===rv)&&(!sv||(c.dataset.source||'').indexOf(sv)>=0);"
+    "c.style.display=ok?'':'none'});"
+    "document.querySelectorAll('#discGrid .rungroup,#discGrid .day').forEach(g=>{"
+    "const any=[].slice.call(g.querySelectorAll('.gcard'))"
+    ".some(c=>c.style.display!=='none');g.style.display=any?'':'none'})}"
+    "function gSrc(btn,src){window.__gsrc=src;"
+    "document.querySelectorAll('#gTabs .tab').forEach(b=>{b.classList.toggle('on',b===btn)});"
+    "gFilter()}"
+    "function pSrc(btn,src){"
+    "document.querySelectorAll('#pTabs .tab').forEach(b=>{b.classList.toggle('on',b===btn)});"
+    "document.querySelectorAll('#discPanelGrid .gcard').forEach(c=>{"
+    "c.style.display=(!src||(c.dataset.source||'').indexOf(src)>=0)?'':'none'})}"
+    "window.addEventListener('DOMContentLoaded',gFilter)"
 )
 
 
@@ -541,6 +558,7 @@ def _disc_test_html(state: dict) -> str:
         else f"<span class='chip warn'>{esc(str(mode or 'DEMO'))}</span>"
     )
     rows_html = []
+    panel_src_keys: list = []
     for c in state.get("candidates") or []:
         links = c.get("content_links") or []
         link_html = []
@@ -558,8 +576,15 @@ def _disc_test_html(state: dict) -> str:
         plats = " ".join(
             f"<span class=chip>{esc(str(p))}</span>" for p in (c.get("platforms") or [])
         )
+        src_tag = " ".join(str(x) for x in (c.get("source_keys") or [])) or str(
+            c.get("source_platform", "")
+        )
+        for k in str(src_tag).replace(" ", ",").split(","):
+            k = k.strip()
+            if k and k not in panel_src_keys:
+                panel_src_keys.append(k)
         rows_html.append(
-            "<div class=card>"
+            f"<div class='card gcard' data-source='{esc(src_tag)}'>"
             + _thumb_html(c.get("thumbnail_image_url", ""), css="gthumb")
             + f"<h2>{esc(str(c.get('product_name', '')))}</h2>"
             f"<div>{plats} <span class=muted>{esc(str(c.get('keyword', '')))}</span></div>"
@@ -644,7 +669,12 @@ def _disc_test_html(state: dict) -> str:
         "no review-store writes, no import/sync. Use it to judge discovery quality; the "
         "normal Run Research button above is unchanged.</p>"
         + src_html
-        + ("".join(rows_html) or "<p class=muted>No candidates returned.</p>")
+        + (
+            _tabs_html("pTabs", panel_src_keys, "pSrc")
+            + f"<div class=dgrid id=discPanelGrid>{''.join(rows_html)}</div>"
+            if rows_html
+            else "<p class=muted>No candidates returned.</p>"
+        )
         + "</div>"
     )
 
@@ -655,85 +685,175 @@ def run_selector_html(hist: dict | None) -> str:
     store with zero external calls. Defaults to the most recent run."""
     esc = html.escape
     runs = (hist or {}).get("runs") or []
-    opts = ["<option value=''>all runs</option>"]
-    for i, r in enumerate(runs):
-        sel = " selected" if i == 0 else ""  # newest first = default
+    opts = ["<option value='' selected>all runs</option>"]
+    for r in runs:
         label = (
             f"{esc(str(r.get('finished_at', '')))} — {esc(str(r.get('candidate_count', 0)))}"
             f" items — {esc(str(r.get('status', '')))}"
         )
-        opts.append(f"<option value='{esc(str(r.get('id', '')))}'{sel}>{label}</option>")
+        opts.append(f"<option value='{esc(str(r.get('id', '')))}'>{label}</option>")
     return (
         "<label class=muted for=gRun>&#128220; Run history</label> "
-        "<select id=gRun onchange=gridFilter()>" + "".join(opts) + "</select> "
+        "<select id=gRun onchange=gFilter()>" + "".join(opts) + "</select> "
+    )
+
+
+_SRC_TAB_LABELS = {
+    "": "All",
+    "tiktok": "TikTok",
+    "meta-ads": "Meta Ads",
+    "pinterest": "Pinterest",
+    "trends": "Google Trends",
+    "reddit": "Reddit",
+}
+
+
+def _tabs_html(root_id: str, keys: list, handler: str) -> str:
+    """Source tabs — one per source, segregated card browsing."""
+    esc = html.escape
+    btns = []
+    for i, k in enumerate(keys):
+        cls = "tab on" if i == 0 else "tab"
+        label = _SRC_TAB_LABELS.get(k, k)
+        btns.append(
+            "<button class='%s' onclick=\"%s(this,'%s')\">%s</button>"
+            % (cls, handler, esc(str(k)), esc(label))
+        )
+    return f"<div class='tabs' id='{root_id}'>" + "".join(btns) + "</div>"
+
+
+def _disc_card_html(c: dict) -> str:
+    """One saved-candidate card: thumbnail, platform/source badges, title,
+    score + breakdown, engagement line, View Post + View Store."""
+    esc = html.escape
+    scores = c.get("score_breakdown") or {}
+    m = c.get("engagement") or {}
+    plats = " ".join(
+        f"<span class=chip>{esc(str(pg))}</span>" for pg in (c.get("platforms") or [])
+    )
+    post_url = str(c.get("post_url", "") or "")
+    product_url = str(c.get("product_url", "") or "")
+    post_a = (
+        f"<a href='{esc(post_url)}' target=_blank rel=noopener>&#9654; View Post</a>"
+        if post_url.startswith("http")
+        else ""
+    )
+    store_a = (
+        f"<a href='{esc(product_url)}' target=_blank rel=noopener>&#128722; View Store</a>"
+        if product_url.startswith("http")
+        else ""
+    )
+    return (
+        f"<div class='card gcard' data-run='{esc(str(c.get('run_id', '')))}' "
+        f"data-source='{esc(str(c.get('source_key', '')))}'>"
+        + _thumb_html(c.get("thumbnail_url", ""), css="gthumb")
+        + f"<div>{plats} <span class=chip>{esc(str(c.get('source_key', '')))}</span></div>"
+        f"<h2>{esc(str(c.get('title') or c.get('product_name') or '(untitled)'))}</h2>"
+        f"<div class=muted>score <b>{esc(str(c.get('score_total', '')))}</b>"
+        f" · growth {esc(str(scores.get('engagement_growth_rate', '')))}"
+        f" · cross-platform {esc(str(scores.get('cross_platform_mentions', '')))}"
+        f" · trends {esc(str(scores.get('google_trends_momentum', '')))}</div>"
+        f"<div class=muted>&#128065; {esc(_fmt_n(m.get('views')))} views"
+        f" · &#10084; {esc(_fmt_n(m.get('likes')))} likes"
+        f" · &#128172; {esc(_fmt_n(m.get('comments')))} comments"
+        f" · &#8599; {esc(_fmt_n(m.get('shares')))} shares"
+        f" · &#128722; {esc(_fmt_n(m.get('sold_count')))} sold</div>"
+        f"<p>{' · '.join(x for x in (post_a, store_a) if x) or '<span class=muted>no links</span>'}</p>"
+        "</div>"
     )
 
 
 def _disc_grid_html(hist: dict) -> str:
-    """B3 dashboard feature: saved discovery candidates as a score-sorted
-    card grid — lazy thumbnails with placeholder fallback, platform/source
-    tags, score breakdown, engagement line, View Post + View Store links,
-    and filters by run and source. Thumbnails are direct CDN URL strings
-    (decision 2026-12: no file cache, no hotlinked bytes in the DB)."""
+    """B3 dashboard feature: saved discovery candidates grouped by DATE
+    (earlier days collapsed, today / the latest run's date open), each date
+    listing its runs separately as sub-groups, cards in fixed 3-per-row
+    grids (rows grow with the number of results). Source tabs segregate
+    cards; the header's Run-history dropdown drills into one run."""
     esc = html.escape
     runs = hist.get("runs") or []
-    candidates = sorted(
-        hist.get("candidates") or [], key=lambda c: -(float(c.get("score_total") or 0))
-    )
-    src_keys = sorted({str(c.get("source_key", "")) for c in candidates if c.get("source_key")})
-    src_opts = ["<option value=''>all sources</option>"]
-    src_opts += [f"<option value='{esc(k)}'>{esc(k)}</option>" for k in src_keys]
-    cards = []
-    for c in candidates[:60]:
-        scores = c.get("score_breakdown") or {}
-        m = c.get("engagement") or {}
-        plats = " ".join(
-            f"<span class=chip>{esc(str(pg))}</span>" for pg in (c.get("platforms") or [])
+    candidates = hist.get("candidates") or []
+    run_meta = {str(r.get("id", "")): r for r in runs}
+
+    by_run: dict = {}
+    orphans: list = []
+    for c in candidates:
+        by_run.setdefault(str(c.get("run_id", "")), []).append(c)
+    for rows in by_run.values():
+        rows.sort(key=lambda c: -(float(c.get("score_total") or 0)))
+
+    # tabs: all known sources (registry order first, then any extras in data)
+    try:
+        from .stage1_discover import SOURCES
+
+        tab_keys = [k for k, _l, _p, _i in SOURCES]
+    except Exception:
+        tab_keys = []
+    for c in candidates:
+        for k in str(c.get("source_key", "")).split(","):
+            k = k.strip()
+            if k and k not in tab_keys:
+                tab_keys.append(k)
+
+    def _run_group(rid: str, r: dict | None, rows: list) -> str:
+        meta = r or {}
+        finished = str(meta.get("finished_at", "")) or "(unknown run)"
+        fm = str(meta.get("feed_mode", "")) or "—"
+        status = str(meta.get("status", "")) or "—"
+        cards = "".join(_disc_card_html(c) for c in rows)
+        head = (
+            f"<p class=muted>&#128339; run {esc(finished)} · {esc(fm)} · "
+            f"<span class=chip>{esc(status)}</span> · {len(rows)} items</p>"
         )
-        post_url = str(c.get("post_url", "") or "")
-        product_url = str(c.get("product_url", "") or "")
-        post_a = (
-            f"<a href='{esc(post_url)}' target=_blank rel=noopener>&#9654; View Post</a>"
-            if post_url.startswith("http")
-            else ""
+        if not cards:
+            head = head.replace("</p>", " · <b>no saved items</b></p>")
+        return (
+            f"<div class=rungroup data-run='{esc(rid)}'>{head}"
+            f"<div class=dgrid>{cards}</div></div>"
         )
-        store_a = (
-            f"<a href='{esc(product_url)}' target=_blank rel=noopener>&#128722; View Store</a>"
-            if product_url.startswith("http")
-            else ""
+
+    # date sections: newest first; the newest day (today or the last run's
+    # date) is open, earlier days collapsed.
+    by_day: dict = {}
+    for r in runs:  # store returns newest first
+        day = str(r.get("finished_at", ""))[:10] or "(unknown date)"
+        by_day.setdefault(day, []).append(r)
+    orphan_rows = [c for rid, rows in by_run.items() if rid not in run_meta for c in rows]
+    sections = []
+    open_day = next(iter(by_day), "")
+    for day, day_runs in by_day.items():
+        groups = []
+        day_items = 0
+        for r in day_runs:
+            rid = str(r.get("id", ""))
+            rows = by_run.get(rid, [])
+            day_items += len(rows)
+            groups.append(_run_group(rid, r, rows))
+        open_attr = " open" if day == open_day else ""
+        sections.append(
+            f"<details class=day{open_attr}><summary>&#128197; {esc(day)} — "
+            f"{len(day_runs)} run{'s' if len(day_runs) != 1 else ''} · {day_items} items</summary>"
+            + "".join(groups)
+            + "</details>"
         )
-        cards.append(
-            f"<div class='card gcard' data-run='{esc(str(c.get('run_id', '')))}' "
-            f"data-source='{esc(str(c.get('source_key', '')))}'>"
-            + _thumb_html(c.get("thumbnail_url", ""), css="gthumb")
-            + f"<div>{plats} <span class=chip>{esc(str(c.get('source_key', '')))}</span></div>"
-            f"<h2>{esc(str(c.get('title') or c.get('product_name') or '(untitled)'))}</h2>"
-            f"<div class=muted>score <b>{esc(str(c.get('score_total', '')))}</b>"
-            f" · growth {esc(str(scores.get('engagement_growth_rate', '')))}"
-            f" · cross-platform {esc(str(scores.get('cross_platform_mentions', '')))}"
-            f" · trends {esc(str(scores.get('google_trends_momentum', '')))}</div>"
-            f"<div class=muted>&#128065; {esc(_fmt_n(m.get('views')))} views"
-            f" · &#10084; {esc(_fmt_n(m.get('likes')))} likes"
-            f" · &#128172; {esc(_fmt_n(m.get('comments')))} comments"
-            f" · &#8599; {esc(_fmt_n(m.get('shares')))} shares"
-            f" · &#128722; {esc(_fmt_n(m.get('sold_count')))} sold</div>"
-            f"<p>{' · '.join(x for x in (post_a, store_a) if x) or '<span class=muted>no links</span>'}</p>"
-            "</div>"
+    if orphan_rows:
+        sections.append(
+            "<details class=day><summary>&#128197; other runs</summary>"
+            + _run_group("(unknown)", None, orphan_rows)
+            + "</details>"
         )
-    body = "".join(cards) or (
+
+    body = "".join(sections) or (
         "<p class=muted>No saved runs yet — tap <b>Load Mock Data</b> (instant, $0) or "
         "run a discovery test / Run Research. Every run is saved here for browsing.</p>"
     )
     return (
         "<div class=card><h2>&#128202; Discovery results "
-        "<span class=muted>(saved runs)</span></h2>"
+        "<span class=muted>(saved runs, newest day open)</span></h2>"
         "<p class=muted>Thumbnails load lazily from source CDNs; broken or expired "
-        "links fall back to a placeholder. Filter by run and source:</p>"
-        "<p class=muted>Source <select id=gSource onchange=gridFilter()>"
-        + "".join(src_opts)
-        + "</select> <span class=muted>(run: use the 📜 Run history selector in the "
-        "header)</span></p>"
-        f"<div class=dgrid id=discGrid>{body}</div></div>"
+        "links fall back to a placeholder. Cards are grouped by date (earlier days "
+        "collapsed) and listed per run.</p>"
+        + _tabs_html("gTabs", tab_keys, "gSrc")
+        + f"<div id=discGrid>{body}</div></div>"
     )
 
 
