@@ -221,7 +221,7 @@ _SCRIPT = (
     "if(!r.ok){let m='Discovery test failed (HTTP '+r.status+')';"
     "try{const j=await r.json();if(j&&j.error){m=j.error}}catch(e){}flash(m);return}"
     "try{const j=await r.json();const d=document.getElementById('discpanel');"
-    "if(d&&j&&j.panel_html){d.innerHTML=j.panel_html;"
+    "if(d&&j&&j.panel_html){d.innerHTML=j.panel_html;try{if(window.sessionStorage){window.sessionStorage.setItem(\"tsDiscLast\",JSON.stringify({panel:j.panel_html||\"\",grid:j.grid_html||\"\"}))}}catch(e){}"
     "d.scrollIntoView({behavior:'smooth',block:'start'});if(j.grid_html){const gc=document.getElementById('discGridCard');if(gc){gc.outerHTML=j.grid_html;gFilter();}}}else{location.reload()}}"
     "catch(e){location.reload()}}"
     'function pick(btn){if(!btn||!btn.parentElement)return;btn.parentElement.querySelectorAll(\".tab\").forEach(b=>{b.classList.toggle(\"on\",b===btn)})}'
@@ -235,7 +235,14 @@ _SCRIPT = (
     'function pSrc(btn,src){pick(btn);const rep=src==="report";'
     'const gr=document.getElementById("discPanelGrid"),rp=document.getElementById("discPanelReport");'
     'if(rp){rp.hidden=!rep;}if(gr){gr.hidden=rep;gr.querySelectorAll(".gcard").forEach(el=>{el.hidden=rep||!(el.dataset.source||"").includes(src);});const pe=document.getElementById("pEmpty");if(pe){pe.hidden=rep||Array.from(gr.querySelectorAll(".gcard")).some(el=>!el.hidden);}}}'
-    'window.addEventListener("DOMContentLoaded",gFilter)'
+    'function restoreLastRun(){try{if(!window.sessionStorage)return;'
+    'const raw=window.sessionStorage.getItem("tsDiscLast");if(!raw)return;'
+    'const o=JSON.parse(raw);if(!o)return;'
+    'const gc=document.getElementById("discGridCard");'
+    'if(gc&&o.grid&&!document.querySelectorAll("#discGrid .gcard").length){gc.outerHTML=o.grid;}'
+    'const dp=document.getElementById("discpanel");'
+    'if(dp&&o.panel&&!dp.querySelector(".gcard")){dp.innerHTML=o.panel;}}catch(e){}}'
+    'window.addEventListener("DOMContentLoaded",function(){restoreLastRun();gFilter();})'
 )
 
 

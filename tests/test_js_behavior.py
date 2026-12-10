@@ -103,3 +103,66 @@ assert "JS BEHAVIOUR OK" in result.stdout
 def test_script_has_no_html_entities_and_pick_defined():
     assert "&#" not in _SCRIPT  # entities in <script> are never decoded -> parse error
     assert "function pick(" in _SCRIPT
+
+
+def test_last_run_survives_page_navigation():
+    """Results must not vanish when navigating Home <-> Research: a fresh
+    page load can hit a different serverless instance (per-instance /tmp),
+    so the script re-applies the last run's panel + grid from sessionStorage
+    — and never clobbers what a server that HAS the run already rendered."""
+    harness = r"""
+const src = require('fs').readFileSync(0, 'utf8');
+function mkEl(tag) {
+  return { tag, hidden: false, children: [], dataset: {},
+    classList: { _s: new Set(), toggle() {}, contains(c) { return this._s.has(c); } },
+    querySelectorAll() {
+      const out = [];
+      const walk = (e) => { for (const c of e.children) {
+        if (c.classList._s.has('gcard')) out.push(c); walk(c); } };
+      walk(this); return out;
+    },
+    querySelector(s) { return this.querySelectorAll(s)[0] || null; },
+    appendChild(c) { this.children.push(c); } };
+}
+const byId = {};
+global.window = {
+  addEventListener: () => {},
+  sessionStorage: { _m: {}, getItem(k) { return this._m[k] || null; },
+                    setItem(k, v) { this._m[k] = String(v); } },
+};
+global.document = {
+  getElementById: (id) => byId[id] || null,
+  querySelectorAll(sel) {
+    if (sel === '#discGrid .gcard') { const g = byId['discGrid']; return g ? g.querySelectorAll(sel) : []; }
+    return byId['__root'].querySelectorAll(sel);
+  },
+  createElement: (t) => mkEl(t), body: mkEl('body'),
+};
+eval(src);
+function freshPage() {
+  const root = mkEl('div'); byId['__root'] = root;
+  const gc = mkEl('div'); byId['discGridCard'] = gc; root.appendChild(gc);
+  const dgrid = mkEl('div'); byId['discGrid'] = dgrid;
+  const dp = mkEl('div'); byId['discpanel'] = dp; root.appendChild(dp);
+  return { gc, dp, dgrid };
+}
+window.sessionStorage.setItem('tsDiscLast', JSON.stringify({
+  panel: '<div class=gcard>P</div>', grid: '<div id=discGridCard><div class=gcard>G</div></div>' }));
+let p = freshPage();
+restoreLastRun();
+if (p.gc.outerHTML !== '<div id=discGridCard><div class=gcard>G</div></div>')
+  throw 'grid not restored: ' + p.gc.outerHTML;
+if (p.dp.innerHTML !== '<div class=gcard>P</div>')
+  throw 'panel not restored: ' + p.dp.innerHTML;
+// server that HAS cards wins — sessionStorage must not clobber it
+p = freshPage();
+p.dgrid.appendChild(mkEl('div')); p.dgrid.children[0].classList._s.add('gcard');
+restoreLastRun();
+if (p.gc.outerHTML !== undefined) throw 'must not clobber server-rendered grid';
+console.log('RESTORE OK');
+"""
+    result = subprocess.run([NODE, "-e", harness], input=_SCRIPT, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert "RESTORE OK" in result.stdout
+    assert "restoreLastRun();gFilter()" in _SCRIPT  # wired into page load
+    assert _SCRIPT.count("tsDiscLast") >= 2  # stash + read
