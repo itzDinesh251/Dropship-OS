@@ -141,4 +141,12 @@ and at each behavior-changing commit.
 
 ## 10. Post-merge record
 
-_Filled in immediately after the merge (separate commit) — see §2/§6._
+- **PR #5** (`arena/08c64d9d-dropship-os` → `main`) merged with `--merge` on
+  explicit owner instruction (2026-12-10, "commit everything and merge on
+  github in main"), per `docs/pr-governance.md` §8. No auto-merge used.
+- Merge commit: **`a81d6f1c68f52a6bb1d6bc5964ada5ccbe110ab7`** ("Merge pull
+  request #5 …"), verified on `origin/main` (`gh pr view 5` → state MERGED,
+  mergedAt 2026-12-10T10:43:02Z). PR head: `0f74cc2` (42 commits, 166 tests).
+- Verification and limitations: §6 (browser E2E remains owner-side).
+- Deployment state recorded by the session that observes it below this line;
+  Production alias changes were NOT made by the agent (C-008/C-016).
