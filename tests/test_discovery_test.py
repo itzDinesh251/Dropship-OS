@@ -1079,8 +1079,8 @@ def test_sections_live_in_separate_views_with_nav(tmp_path):
     assert code == 200
     for key in ("research", "activity", "integrations", "approvals"):
         assert f"id=pg-{key}" in body  # nothing removed — each has its home
-    assert "id=pg-research>" in body  # research active by default
-    assert "id=pg-activity hidden" in body  # other views collapsed
+    assert "id=pg-home>" in body  # home is the landing view
+    assert "id=pg-research hidden" in body  # other views collapsed
     assert "Pipeline activity" in body and "Review queue" in body
     assert "?view=activity" in body and "?view=integrations" in body
     code, _h, body = handle(
@@ -1136,3 +1136,14 @@ def test_report_status_tab_shows_status_table():
     )
     assert "gSrc(this,'report')" in grid  # saved-runs grid gets the same tab
     assert "data-role=report" in grid  # per-run report block under the Report tab
+
+
+def test_all_tab_first_and_script_block_has_no_html_entities():
+    """HTML entities inside <script> are never decoded — they kill the whole
+    script (that broke every button once). And 'All' must be the first tab."""
+    from trendscout.web import _SCRIPT, _disc_grid_html
+
+    assert "&#" not in _SCRIPT  # entities belong in attributes only
+    grid = _disc_grid_html({"runs": [], "candidates": []})
+    assert "gSrc(this,'')" in grid  # the All tab
+    assert grid.index("gSrc(this,'')") < grid.index("gSrc(this,'tiktok')")  # first

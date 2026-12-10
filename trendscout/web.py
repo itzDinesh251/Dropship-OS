@@ -118,53 +118,80 @@ def _json_headers() -> dict:
 
 # ── HTML (server-rendered; the only script calls same-origin endpoints) ─────
 
-_STYLE = (
-    "body{font-family:system-ui,sans-serif;margin:0;background:#0f1115;color:#e8eaed}"
-    ".wrap{max-width:860px;margin:0 auto;padding:16px}"
-    "h1{font-size:1.3rem}h2{font-size:1.05rem}"
-    "button,a.btn{display:inline-block;background:#2563eb;color:#fff;border:0;"
-    "padding:12px 18px;border-radius:10px;font-size:1rem;text-decoration:none;"
-    "margin:4px 4px 4px 0;cursor:pointer}"
-    "button.sec{background:#374151}button.warn{background:#b45309}"
-    "input[type=password]{width:100%;padding:12px;font-size:1.1rem;border-radius:8px;"
-    "border:1px solid #4b5563;background:#111827;color:#e8eaed}"
-    "table{width:100%;border-collapse:collapse;font-size:.85rem}"
-    "th,td{text-align:left;padding:8px 6px;border-bottom:1px solid #262b33;vertical-align:top}"
-    ".card{background:#161a21;border-radius:12px;padding:14px;margin:12px 0}"
-    ".muted{color:#9aa3af;font-size:.85rem}a{color:#7dd3fc}"
-    ".stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:10px;margin:14px 0}"
-    ".stat{background:#161a21;border-radius:12px;padding:12px}"
-    ".stat .v{font-size:1.45rem;font-weight:700}.stat .l{font-size:.68rem;"
-    "text-transform:uppercase;letter-spacing:.05em;color:#9aa3af}"
-    ".chip{display:inline-block;padding:2px 9px;border-radius:999px;font-size:.73rem;"
-    "background:#262b33;margin:2px;white-space:nowrap}"
-    ".chip.ok{background:#14532d;color:#86efac}.chip.warn{background:#713f12;color:#fcd34d}"
-    ".chip.bad{background:#7f1d1d;color:#fca5a5}"
-    ".bar{height:8px;background:#262b33;border-radius:99px;overflow:hidden;max-width:170px;margin:6px 0}"
-    ".bar>i{display:block;height:100%;background:linear-gradient(90deg,#34d399,#a3e635)}"
-    ".dot{margin-right:4px}.dot.on{color:#4ade80}.dot.off{color:#6b7280}"
-    ".dgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}"
-    "@media(max-width:760px){.dgrid{grid-template-columns:1fr}}"
-    ".tabs{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}"
-    ".tab{padding:4px 13px;border-radius:999px;border:1px solid #3a3f5c;background:#1b1e30;"
-    "color:#cdd;cursor:pointer;font-size:.8rem}"
-    ".tab.on{background:#2b3157;color:#fff;border-color:#556}"
-    ".day{margin:12px 0;border:1px solid #2a2e4a;border-radius:12px;padding:6px 12px}"
-    ".day>summary{cursor:pointer;font-weight:600;padding:6px 0}"
-    ".navrow{margin:2px 0 10px}.navrow a{margin-right:10px;color:#a5b4fc;text-decoration:none}.navrow a.on{color:#fff;font-weight:700}.report{margin:6px 0}.rungroup{margin:10px 0}"
-    ".gthumb{width:100%;height:150px;object-fit:cover;border-radius:10px;background:#23263a;margin-bottom:6px}"
-    ".thumb{width:74px;height:74px;object-fit:cover;border-radius:10px;float:left;"
-    "margin:0 12px 8px 0;background:#262b33}"
-    ".pf{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start}"
-    ".sup{padding:5px 0;border-top:1px solid #232833;font-size:.85rem}"
-    ".acts{margin-top:10px}button.ok{background:#15803d}button.bad{background:#b91c1c}"
-    "button.disc{background:#6d28d9}"
-    ".flash{background:#7f1d1d;color:#fecaca;padding:12px 16px;border-radius:10px;"
-    "margin:10px 0;font-size:.95rem}"
-)
+_STYLE = """
+*{box-sizing:border-box;margin:0;padding:0}
+:root{--bg:#0a0e17;--card:#121a2c;--line:rgba(255,255,255,.08);--line2:rgba(255,255,255,.15);--tx:#e9eefb;--mut:#93a0b8;--acc:#6d7cff;--acc2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#f87171}
+html{background:var(--bg)}
+body{font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--tx);background:radial-gradient(1100px 480px at 82% -12%,rgba(109,124,255,.17),transparent 60%),radial-gradient(860px 420px at -5% -5%,rgba(167,139,250,.10),transparent 55%),var(--bg);min-height:100vh;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1080px;margin:0 auto;padding:20px 20px 64px}
+a{color:var(--acc2);text-decoration:none}a:hover{text-decoration:underline}
+h1{font-size:26px;letter-spacing:-.02em;margin:10px 0 6px}
+h2{font-size:17px;letter-spacing:-.01em;margin:0 0 10px}
+h3{font-size:15px}
+p{margin:7px 0}
+.muted{color:var(--mut)}
+.grad{background:linear-gradient(92deg,#8b9dff,#c4b5fd);-webkit-background-clip:text;background-clip:text;color:transparent}
+.topbar{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:13px 18px;margin:0 0 22px;background:rgba(18,26,44,.75);border:1px solid var(--line);border-radius:16px;backdrop-filter:blur(12px);position:sticky;top:12px;z-index:30;box-shadow:0 12px 32px rgba(0,0,0,.38)}
+.brand{font-size:18px;font-weight:800;letter-spacing:-.02em}.brand span{color:var(--mut);font-weight:500;font-size:12.5px;margin-left:7px}
+.topbar nav{display:flex;gap:4px;flex-wrap:wrap;flex:1}
+.nav-link{color:var(--mut);font-size:13.5px;font-weight:600;padding:7px 13px;border-radius:10px}
+.nav-link:hover{color:var(--tx);background:rgba(255,255,255,.06);text-decoration:none}
+.nav-link.on{color:#fff;background:linear-gradient(180deg,rgba(109,124,255,.34),rgba(109,124,255,.18));box-shadow:inset 0 0 0 1px rgba(145,155,255,.38)}
+.hero{padding:36px 32px 30px;margin:0 0 20px;background:linear-gradient(155deg,rgba(109,124,255,.17),rgba(167,139,250,.07) 45%,rgba(18,26,44,0)),var(--card);border:1px solid var(--line);border-radius:20px}
+.hero h1{font-size:34px;line-height:1.14;margin-bottom:10px}
+.lead{color:#c3cddf;font-size:15.5px;max-width:660px}
+.cta{display:flex;gap:10px;flex-wrap:wrap;margin:20px 0 12px}
+.fgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(235px,1fr));gap:14px;margin:0 0 20px}
+.fcard{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:19px 19px 17px;transition:.15s}
+.fcard:hover{transform:translateY(-2px);border-color:var(--line2)}
+.fcard p{color:var(--mut);font-size:13.5px;margin-top:6px}
+.ficon{font-size:23px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:19px 21px;margin:0 0 18px;box-shadow:0 12px 30px rgba(0,0,0,.26)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:12px;margin:0 0 18px}
+.stat{background:linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,.012)),var(--card);border:1px solid var(--line);border-radius:14px;padding:13px 15px}
+.stat .l{font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--mut);font-weight:700}
+.stat .v{font-size:26px;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-top:3px}
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+th{text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--mut);padding:8px 10px;border-bottom:1px solid var(--line2)}
+td{padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child td{border-bottom:0}
+tr:hover td{background:rgba(255,255,255,.025)}
+.chip{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:700;padding:3px 10px;border-radius:999px;background:rgba(255,255,255,.08);border:1px solid var(--line2);color:#cdd7ea;white-space:nowrap}
+.chip.ok{background:rgba(52,211,153,.14);border-color:rgba(52,211,153,.36);color:#7de9bd}
+.chip.warn{background:rgba(251,191,36,.13);border-color:rgba(251,191,36,.33);color:#fcd77a}
+.chip.bad{background:rgba(248,113,113,.14);border-color:rgba(248,113,113,.36);color:#fca5a5}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#64748b}
+.dot.on{background:var(--ok)}.dot.off{background:var(--bad)}
+button{font:inherit;font-size:13.5px;font-weight:700;color:#fff;background:linear-gradient(180deg,#7c8aff,#6272f5);border:1px solid rgba(160,170,255,.35);border-radius:11px;padding:9px 15px;cursor:pointer;transition:.15s}
+button:hover{filter:brightness(1.1);transform:translateY(-1px)}
+button:disabled{opacity:.55;cursor:default;transform:none}
+button.primary{background:linear-gradient(180deg,#7c8aff,#5a63f2)}
+button.warn{background:linear-gradient(180deg,#f6b84a,#ef9b28);border-color:rgba(255,200,120,.4);color:#2b1c04}
+button.sec{background:rgba(255,255,255,.07);border-color:var(--line2);color:#c9d4e8}
+button.disc{background:linear-gradient(180deg,#a789ff,#7c5cff);border-color:rgba(190,170,255,.4)}
+button.ghost{background:transparent;border-color:var(--line2);color:#c9d4e8}
+.acts{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 14px}
+label{font-size:13px}
+select{font:inherit;font-size:13px;background:#0f1626;color:var(--tx);border:1px solid var(--line2);border-radius:9px;padding:6px 9px}
+input[type=password],input[type=text]{font:inherit;padding:10px 12px;border-radius:10px;border:1px solid var(--line2);background:#0f1626;color:var(--tx)}
+.tabs{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 14px}
+.tab{font-size:12.5px;font-weight:700;padding:7px 14px;border-radius:999px;background:rgba(255,255,255,.05);border:1px solid var(--line);color:var(--mut);cursor:pointer;transition:.15s}
+.tab:hover{color:var(--tx);border-color:var(--line2)}
+.tab.on{background:linear-gradient(180deg,rgba(109,124,255,.4),rgba(109,124,255,.22));border-color:rgba(150,160,255,.5);color:#fff}
+.dgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:10px 0}
+.gcard{background:var(--card);border:1px solid var(--line);border-radius:15px;padding:14px;margin:0;transition:.15s}
+.gcard:hover{transform:translateY(-2px);border-color:var(--line2);box-shadow:0 16px 34px rgba(0,0,0,.34)}
+.gthumb{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:11px;border:1px solid var(--line);background:#0d1322;margin-bottom:10px;display:block}
+.thumb{width:96px;height:96px;object-fit:cover;border-radius:11px;border:1px solid var(--line)}
+details.day{background:rgba(255,255,255,.025);border:1px solid var(--line);border-radius:14px;padding:10px 16px 12px;margin:0 0 14px}
+details.day>summary{cursor:pointer;font-weight:700;font-size:14px;padding:4px 2px}
+.rungroup{margin:12px 0 6px;padding:12px 14px;border:1px dashed var(--line2);border-radius:12px;background:rgba(255,255,255,.015)}
+.bar{height:7px;border-radius:99px;background:rgba(255,255,255,.09);overflow:hidden}
+.pf,.sup{display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:12.5px}
+@media (max-width:820px){.dgrid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:760px){.dgrid{grid-template-columns:1fr}.topbar{position:static}.hero h1{font-size:26px}}
+"""
 
-# Deliberately minimal JS: it only POSTs to same-origin endpoints that
-# enforce the session server-side. No secrets, no tokens, no credentials.
 _SCRIPT = (
     "function flash(m){const d=document.createElement('div');d.className='flash';"
     "d.textContent=m;document.body.prepend(d);setTimeout(()=>d.remove(),15000)}"
@@ -205,7 +232,7 @@ _SCRIPT = (
     'function pSrc(btn,src){pick(btn);const rep=src==="report";'
     'const gr=document.getElementById("discPanelGrid"),rp=document.getElementById("discPanelReport");'
     'if(rp){rp.hidden=!rep;}if(gr){gr.hidden=rep;gr.querySelectorAll(".gcard").forEach(el=>{el.hidden=!(el.dataset.source||"").includes(rep?"":src);});}}'
-    'window.addEventListener(&#39;DOMContentLoaded&#39;,gFilter)'
+    'window.addEventListener("DOMContentLoaded",gFilter)'
 )
 
 
@@ -669,7 +696,7 @@ def _disc_test_html(state: dict) -> str:
             else src_html
         )
         + (
-            _tabs_html("pTabs", panel_src_keys + (["report"] if src_html else []), "pSrc")
+            _tabs_html("pTabs", [""] + panel_src_keys + (["report"] if src_html else []), "pSrc")
             + f"<div class=dgrid id=discPanelGrid>{''.join(rows_html)}</div>"
             if rows_html
             else "<p class=muted>No candidates returned.</p>"
@@ -837,7 +864,7 @@ def _disc_grid_html(hist: dict) -> str:
     try:
         from .stage1_discover import SOURCES
 
-        tab_keys = [k for k, _l, _p, _i in SOURCES]
+        tab_keys = [""] + [k for k, _l, _p, _i in SOURCES]
     except Exception:
         tab_keys = []
     for c in candidates:
@@ -916,6 +943,7 @@ def _disc_grid_html(hist: dict) -> str:
 
 
 _NAV_VIEWS = (
+    ("home", "Home"),
     ("research", "Research"),
     ("activity", "Activity"),
     ("integrations", "Integrations &amp; config"),
@@ -926,9 +954,9 @@ _NAV_VIEWS = (
 def _nav_html(view: str) -> str:
     links = []
     for key, label in _NAV_VIEWS:
-        cls = "nav on" if key == view else "nav"
+        cls = "nav-link on" if key == view else "nav-link"
         links.append(f"<a class='{cls}' href='?view={key}'>{label}</a>")
-    return "<p class=navrow>" + " ".join(links) + "</p>"
+    return "<nav>" + " ".join(links) + "</nav>"
 
 
 def dashboard_html(
@@ -937,28 +965,28 @@ def dashboard_html(
     meta: dict | None = None,
     disc: dict | None = None,
     disc_hist: dict | None = None,
-    view: str = "research",
+    view: str = "home",
 ) -> str:
-    """One console, several logical pages.
+    """One console, several logical pages under a sticky top bar.
 
-    Research = header controls + stats + results (the main page); Activity =
-    pipeline log; Integrations & config = sources + environment tables;
-    Approvals = review queue. Nothing is removed — sections just live in
-    their own view.
+    Home = landing page; Research = header controls + stats + results;
+    Activity = pipeline log; Integrations & config = sources + environment;
+    Approvals = review queue. Every section is always in the DOM, one view
+    visible at a time (nothing removed).
     """
     rows = rows or []
     meta = meta or {}
     if view not in {k for k, _l in _NAV_VIEWS}:
-        view = "research"
+        view = "home"
     mode_chip = (
         "<span class='chip ok'>LIVE MODE</span>"
         if os.environ.get("APIFY_TOKEN")
         else "<span class='chip warn'>DEMO MODE — APIFY_TOKEN not set</span>"
     )
     note = f"<p class=muted>{html.escape(notice)}</p>" if notice else ""
-    actions = (
-        f"<p>{mode_chip} "
-        "<button onclick='post(&#39;/api/run&#39;,this)'>&#9654; Run Research</button>"
+    acts = (
+        "<div class=acts>"
+        "<button class=primary onclick='post(&#39;/api/run&#39;,this)'>&#9654; Run Research</button>"
         "<button class=warn onclick='post(&#39;/api/sync&#39;,this)'>&#10004; Sync approvals</button>"
         "<label class=muted for=discLimit>&#129514; items/source</label> "
         "<select id=discLimit title='Max results per source'>"
@@ -967,18 +995,49 @@ def dashboard_html(
         "<button class=disc onclick='discTest(this)'>&#129514; Discovery-only test</button>"
         "<button class=disc onclick='discTest(this,1)'>&#127916; Load Mock Data</button>"
         + run_selector_html(disc_hist)
-        + "<button class=sec onclick='post(&#39;/api/logout&#39;)'>Log out</button></p>"
+        + "</div>"
     )
-    compact = (
-        f"<p>{mode_chip} "
-        "<button class=sec onclick='post(&#39;/api/logout&#39;)'>Log out</button></p>"
-    )
+
     def _sec(key: str, content: str) -> str:
         hide = "" if key == view else " hidden"
         return f"<div class=pgview id=pg-{key}{hide}>" + content + "</div>"
 
+    home = (
+        "<section class=hero>"
+        "<h1>Product research, <span class=grad>automated</span>.</h1>"
+        "<p class=lead>Five trend sources, transparent scoring, automatic supplier "
+        "sourcing and a review queue you control — one console, run on demand, "
+        "zero busywork.</p>"
+        "<div class=cta>"
+        "<button class=primary onclick='post(&#39;/api/run&#39;,this)'>&#9654; Run Research</button>"
+        "<button class=disc onclick='discTest(this)'>&#129514; Discovery-only test</button>"
+        "<button class=disc onclick='discTest(this,1)'>&#127916; Load Mock Data</button>"
+        "</div>"
+        f"<p class=muted>{mode_chip} &nbsp;·&nbsp; "
+        "<a href='?view=research'>Open the research console &#8594;</a></p>"
+        "</section>"
+        "<div class=fgrid>"
+        "<div class=fcard><div class=ficon>&#128269;</div><h3>Discovery across 5 sources</h3>"
+        "<p>TikTok Shop, Meta Ad Library, Pinterest, Google Trends + Amazon movers and niche "
+        "Reddit — every row keeps its proof-of-demand link.</p></div>"
+        "<div class=fcard><div class=ficon>&#128200;</div><h3>Transparent scoring</h3>"
+        "<p>Engagement growth, cross-platform mentions and Trends momentum — weighted "
+        "40/30/30 with a per-item breakdown you can audit.</p></div>"
+        "<div class=fcard><div class=ficon>&#128722;</div><h3>Supplier auto-sourcing</h3>"
+        "<p>Wholesale marketplaces only, ranked fairly on rating × sold / price with honest "
+        "USD normalization.</p></div>"
+        "<div class=fcard><div class=ficon>&#9989;</div><h3>Review &amp; import</h3>"
+        "<p>Approve or reject by hand, then import to Shopify, AutoDS or DSers as drafts — "
+        "your decisions are never overwritten.</p></div>"
+        "</div>"
+        "<div class=card><h2>&#9889; Quick links</h2>"
+        "<p><a href='?view=research'>&#128300; Research console</a> — controls, stats and results &nbsp;·&nbsp; "
+        "<a href='?view=activity'>&#128200; Activity</a> — pipeline log &nbsp;·&nbsp; "
+        "<a href='?view=integrations'>&#128268; Integrations &amp; config</a> — sources and environment &nbsp;·&nbsp; "
+        "<a href='?view=approvals'>&#128203; Approvals</a> — review queue</p></div>"
+    )
     research = (
-        actions
+        acts
         + note
         + f"<div class=stats>{_stats_cards(rows, meta)}</div>"
         + "<div id=discpanel>"
@@ -1000,9 +1059,12 @@ def dashboard_html(
     )
     approvals = "<h2>&#128203; Review queue</h2>" + _review_cards(rows)
     body = (
-        "<h1>TrendScout <span class=muted>research console</span></h1>"
+        "<header class=topbar>"
+        "<div class=brand>TrendScout<span>research console</span></div>"
         + _nav_html(view)
-        + "<button class=sec onclick='post(&#39;/api/logout&#39;)'>Log out</button>"
+        + "<button class=ghost onclick='post(&#39;/api/logout&#39;)'>Log out</button>"
+        "</header>"
+        + _sec("home", home)
         + _sec("research", research)
         + _sec("activity", activity)
         + _sec("integrations", integrations)
@@ -1283,7 +1345,7 @@ def handle(
             _vv = headers.get("view") or ""
             if not _vv:
                 _vv = (parse_qs(os.environ.get("QUERY_STRING") or "").get("view") or [""])[0]
-            view_v = (_vv[0] if isinstance(_vv, list) else str(_vv)) or "research"
+            view_v = (_vv[0] if isinstance(_vv, list) else str(_vv)) or "home"
             return 200, _html_headers(), dashboard_html(
                 rows, meta=meta, disc=disc, disc_hist=disc_hist, view=view_v
             )
