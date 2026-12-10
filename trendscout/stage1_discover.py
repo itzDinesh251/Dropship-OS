@@ -27,6 +27,33 @@ from .demo_data import demo_trend_signals, generate_demo_raw_items, next_demo_ru
 # Trend signals from the most recent stage-1 run (read by stage 2).
 LAST_SIGNALS: list = []
 
+# Mock fixture (zero-cost discovery): raw rows in each actor's real output
+# shape. USE_MOCK_DISCOVERY=true (env) or the "Load Mock Data" button skips
+# EVERY external call and runs normalize -> score -> persist -> UI instead.
+MOCK_FIXTURE = os.path.join(os.path.dirname(__file__), "discovery_mock_data.json")
+
+
+def _mock_enabled(force_mock: bool = False) -> bool:
+    if force_mock:
+        return True
+    return os.environ.get("USE_MOCK_DISCOVERY", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _load_mock_fixture() -> dict:
+    try:
+        with open(MOCK_FIXTURE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def feed_mode_of(cfg: Config | None = None, force_mock: bool = False) -> str:
+    """What fed a run: 'mock' | 'demo' | 'live' (persisted on the run row)."""
+    if _mock_enabled(force_mock):
+        return "mock"
+    return pipeline_mode(cfg)
+
+
 # Per-source outcome of the most recent stage-1 run (read by the Discovery-only
 # test panel: raw/kept counts, redacted errors, first-item key names).
 LAST_SOURCE_STATUS: list = []
@@ -271,6 +298,32 @@ def _oembed_thumb(src: dict) -> str:
     return as_str(oembed.get("thumbnail_url"))
 
 
+def _pinterest_thumb(src: dict) -> str:
+    """Pinterest pins carry an `images` size map (memo23 schema: original/large/…)."""
+    images = src.get("images")
+    if isinstance(images, dict):
+        return as_str(
+            images.get("original")
+            or images.get("large")
+            or images.get("url")
+            or images.get("medium")
+            or images.get("small")
+        )
+    return ""
+
+
+def _external_store_url(src: dict) -> str:
+    """contentUrl is the store/product link on external link-posts (Reddit
+    schema: 'what the post links to'), but never when it's a media mirror."""
+    u = as_str(src.get("contentUrl"))
+    if not u.startswith("http"):
+        return ""
+    host = u.split("/")[2].lower() if len(u.split("/")) > 2 else ""
+    if any(d in host for d in ("reddit.com", "redd.it", "redditstatic.com", "redditmedia.com")):
+        return ""
+    return u
+
+
 def _normalize_row_ex(r: dict, platform: str, source_key: str) -> tuple:
     """Normalize one raw actor row -> (row | None, reject_reason | None).
 
@@ -331,6 +384,7 @@ def _normalize_row_ex(r: dict, platform: str, source_key: str) -> tuple:
         or src.get("imageUrl")
         or src.get("cover")
         or src.get("thumbnail")
+        or _pinterest_thumb(src)
         or video_meta.get("coverUrl")
         or video_meta.get("originalCoverUrl")
         or (src.get("url") if _looks_like_image(src.get("url")) else "")
@@ -347,7 +401,13 @@ def _normalize_row_ex(r: dict, platform: str, source_key: str) -> tuple:
         "source_platform": platform,
         "source_key": source_key,
         "content_url": url,
-        "product_url": as_str(src.get("productUrl") or src.get("product_url") or src.get("storeUrl")),
+        "product_url": as_str(
+            src.get("productUrl")
+            or src.get("product_url")
+            or src.get("storeUrl")
+            or src.get("link")
+            or _external_store_url(src)
+        ),
         "engagement_metrics": {
             "views": as_num(src.get("views") or src.get("playCount") or src.get("videoPlayCount")),
             "likes": as_num(
@@ -445,17 +505,56 @@ def _effective_item_limit(effective_input: dict, item_limit: int | None) -> int:
     return max(1, int(item_limit)) if item_limit else 100
 
 
-def stage1_discover_trends(cfg: Config | None = None, item_limit: int | None = None) -> list:
+def stage1_discover_trends(
+    cfg: Config | None = None, item_limit: int | None = None, force_mock: bool = False
+) -> list:
     """Return Raw_Trend_Feed rows. Plain function — any trigger can call it.
 
     item_limit caps results per source (used by the Discovery-only test's
-    dropdown); None keeps the configured per-source limits (Run Research)."""
+    dropdown); None keeps the configured per-source limits (Run Research).
+    force_mock / USE_MOCK_DISCOVERY runs the local fixture with ZERO external
+    calls (instant, $0) through the same normalize path."""
     cfg = cfg or get_config()
     mode = pipeline_mode(cfg)
     raw: list = []
     signals: list = []
 
-    if mode == "demo":
+    if _mock_enabled(force_mock):
+        fixture = _load_mock_fixture()
+        signals = list(fixture.get("signals") or [])
+        status_rows = []
+        for key, label, platform, _run_input in SOURCES:
+            items = [r for r in (fixture.get(key) or []) if isinstance(r, dict)]
+            reject_reasons: dict = {}
+            kept = 0
+            sample_keys = sorted(str(k) for k in items[0].keys())[:16] if items else []
+            for r in items:
+                row, reason = _normalize_row_ex(r, platform, key)
+                if row:
+                    raw.append(row)
+                    kept += 1
+                else:
+                    code = reason or "unknown"
+                    reject_reasons[code] = reject_reasons.get(code, 0) + 1
+            status_rows.append(
+                {
+                    "key": key,
+                    "label": label,
+                    "platform": platform,
+                    "actor": "MOCK · discovery_mock_data.json",
+                    "input": {"mock": True},
+                    "raw": len(items),
+                    "kept": kept,
+                    "sample_keys": sample_keys,
+                    "error": "" if items else "no mock rows for this source",
+                    "rejection_reasons": [
+                        {"reason": k, "count": v}
+                        for k, v in sorted(reject_reasons.items(), key=lambda kv: -kv[1])
+                    ],
+                    "status": "ok" if kept else ("ok_empty" if items else "failed"),
+                }
+            )
+    elif mode == "demo":
         run_idx = next_demo_run_idx(cfg.data_dir)
         raw = generate_demo_raw_items(run_idx)
         if item_limit:

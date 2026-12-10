@@ -80,7 +80,7 @@ def test_discovery_test_endpoint_auth_and_render(tmp_path, monkeypatch):
         {},
         secret=PW,
         data_dir=str(tmp_path),
-        disc_runner=lambda item_limit=None: called.append(1) or [],
+        disc_runner=lambda item_limit=None, force_mock=False: called.append(1) or [],
     )
     assert status == 401
     assert called == []
@@ -92,7 +92,7 @@ def test_discovery_test_endpoint_auth_and_render(tmp_path, monkeypatch):
         _authed(),
         secret=PW,
         data_dir=str(tmp_path),
-        disc_runner=lambda item_limit=None: [cand],
+        disc_runner=lambda item_limit=None, force_mock=False: [cand],
     )
     assert status == 200
     resp = json.loads(body)
@@ -183,7 +183,7 @@ def test_disc_test_surfaces_per_source_status_and_errors(tmp_path, monkeypatch):
         _authed(),
         secret=PW,
         data_dir=str(tmp_path),
-        disc_runner=lambda item_limit=None: [],
+        disc_runner=lambda item_limit=None, force_mock=False: [],
     )
     assert status == 200
     resp = json.loads(body)
@@ -257,7 +257,7 @@ def test_disc_test_limit_passthrough_and_clamp(tmp_path, monkeypatch):
     monkeypatch.delenv("APIFY_TOKEN", raising=False)
     seen = []
 
-    def runner(item_limit=None):
+    def runner(item_limit=None, force_mock=False):
         seen.append(item_limit)
         return []
 
@@ -655,9 +655,12 @@ def test_discovery_store_supabase_post_shapes():
     assert "service-key" not in repr(store)
 
 
-def test_test_mode_writes_run_but_never_candidates(monkeypatch, tmp_path):
+def test_every_run_persists_run_and_candidates(monkeypatch, tmp_path):
+    """2026-12 requirement: history browsing across ALL runs — mock or live,
+    test or full pipeline. (Supersedes the earlier test-writes-nothing rule.)"""
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.delenv("APIFY_TOKEN", raising=False)
+    monkeypatch.delenv("USE_MOCK_DISCOVERY", raising=False)
     from trendscout import discovery_store, pipeline
 
     recorded = {"runs": [], "candidates": []}
@@ -674,7 +677,8 @@ def test_test_mode_writes_run_but_never_candidates(monkeypatch, tmp_path):
     assert cands
     assert recorded["runs"] and recorded["runs"][0]["mode"] == "test"
     assert recorded["runs"][0]["feed_mode"] == "demo"
-    assert recorded["candidates"] == []  # B4: candidate store untouched
+    assert len(recorded["candidates"]) == len(cands)  # linked to the run
+    assert recorded["candidates"][0]["run_id"] == recorded["runs"][0]["id"]
 
 
 def test_live_mode_persists_candidates(monkeypatch, tmp_path):
@@ -840,3 +844,151 @@ def test_item_limit_caps_max_posts_per_community():
     out = _limited_input({"scrapeMode": "posts", "maxPostsPerCommunity": 20}, 2)
     assert out["maxPostsPerCommunity"] == 2
     assert out["scrapeMode"] == "posts"
+
+
+def test_mock_mode_never_calls_actors_and_persists(monkeypatch, tmp_path):
+    """USE_MOCK_DISCOVERY: zero external calls, instant full path, run saved."""
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("USE_MOCK_DISCOVERY", "true")
+    import trendscout.stage1_discover as st1
+    from trendscout import discovery_store, pipeline
+
+    recorded = {"runs": [], "candidates": []}
+
+    class FakeStore:
+        def save_run(self, run):
+            recorded["runs"].append(run)
+
+        def save_candidates(self, run_id, rows):
+            recorded["candidates"].extend(rows)
+
+    monkeypatch.setattr(discovery_store, "get_store", lambda cfg=None: FakeStore())
+
+    def explode(*a, **k):
+        raise AssertionError("external call in mock mode")
+
+    monkeypatch.setattr(st1, "run_actor", explode)
+    cands = pipeline.run_discovery_test()
+    assert len(cands) >= 4  # 12 fixture rows across 5 sources
+    assert recorded["runs"][0]["feed_mode"] == "mock"
+    assert recorded["runs"][0]["mode"] == "test"
+    assert len(recorded["candidates"]) == len(cands)
+
+
+def test_mock_fixture_rows_normalize_cleanly():
+    from trendscout.stage1_discover import _load_mock_fixture, _normalize_row_ex
+    from trendscout.stage1_discover import SOURCES
+
+    fixture = _load_mock_fixture()
+    platforms = {key: plat for key, _l, plat, _i in SOURCES}
+    total = 0
+    for key in ("tiktok", "meta-ads", "pinterest", "trends", "reddit"):
+        for r in fixture.get(key, []):
+            row, reason = _normalize_row_ex(r, platforms[key], key)
+            assert reason is None, f"{key}: {reason}"
+            assert row["content_url"].startswith("http")
+            total += 1
+    assert total >= 8  # 8-12 realistic items per spec
+    tt = _normalize_row_ex(fixture["tiktok"][0], "TikTok", "tiktok")[0]
+    assert "picsum" in tt["thumbnail_image_url"]  # videoMeta.coverUrl flows
+    pin = _normalize_row_ex(fixture["pinterest"][0], "Pinterest", "pinterest")[0]
+    assert "picsum" in pin["thumbnail_image_url"]  # images.original flows
+    assert pin["product_url"].startswith("https://sunsetlamps.example.com/")
+
+
+def test_disc_test_mock_toggle_reaches_runner(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    seen = {}
+
+    def runner(item_limit=None, force_mock=False):
+        seen["force_mock"] = force_mock
+        seen["item_limit"] = item_limit
+        return []
+
+    status, _h, body = handle(
+        "POST", "disc_test", _authed(), b"limit=2&mock=1",
+        secret=PW, data_dir=str(tmp_path), disc_runner=runner,
+    )
+    assert status == 200
+    assert seen == {"force_mock": True, "item_limit": 2}
+    assert json.loads(body)["mode"] == "MOCK"
+
+
+def test_run_history_dropdown_defaults_to_most_recent(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    from trendscout.web import dashboard_html
+
+    html_out = dashboard_html(
+        [],
+        disc={},
+        disc_hist={
+            "runs": [
+                {"id": "run_new", "finished_at": "2026-12-09 10:00:00", "candidate_count": 7,
+                 "status": "ok", "mode": "test", "feed_mode": "mock"},
+                {"id": "run_old", "finished_at": "2026-12-08 09:00:00", "candidate_count": 3,
+                 "status": "ok_empty", "mode": "live", "feed_mode": "live"},
+            ],
+            "candidates": [],
+        },
+    )
+    assert "Load Mock Data" in html_out
+    assert "Run history" in html_out and "id=gRun" in html_out
+    assert "2026-12-09 10:00:00 — 7 items — ok" in html_out
+    assert "2026-12-08 09:00:00 — 3 items — ok_empty" in html_out
+    # most recent run is pre-selected (default behavior)
+    assert "value='run_new' selected" in html_out
+
+
+def test_store_url_from_pinterest_link_and_external_content_url():
+    from trendscout.stage1_discover import _normalize_row_ex
+
+    row, _ = _normalize_row_ex(
+        {
+            "title": "Sunset lamp",
+            "url": "https://www.pinterest.com/pin/1/",
+            "link": "https://sunsetlamps.example.com/p",
+            "repin_count": 100,
+            "images": {"original": "https://picsum.photos/seed/x/480/360"},
+        },
+        "Pinterest",
+        "pinterest",
+    )
+    assert row["product_url"] == "https://sunsetlamps.example.com/p"
+    assert row["thumbnail_image_url"] == "https://picsum.photos/seed/x/480/360"
+    assert row["engagement_metrics"]["shares"] == 100
+
+    row2, _ = _normalize_row_ex(
+        {"title": "Cable box", "url": "https://www.reddit.com/r/x/comments/2/",
+         "contentUrl": "https://amazon.example.com/cable-box"},
+        "Reddit",
+        "reddit",
+    )
+    assert row2["product_url"] == "https://amazon.example.com/cable-box"
+
+    row3, _ = _normalize_row_ex(
+        {"title": "img", "url": "https://www.reddit.com/r/x/comments/3/",
+         "contentUrl": "https://i.redd.it/a.jpg"},
+        "Reddit",
+        "reddit",
+    )
+    assert row3["product_url"] == ""  # media mirrors are not store links
+
+
+def test_spend_cap_passed_when_sdk_supports_it():
+    from trendscout.apify import MAX_SPEND_PER_RUN_USD, _call_actor
+
+    captured = {}
+
+    class V3:
+        def call(self, *, run_input, run_timeout=None, wait_duration=None, max_total_charge_usd=None):
+            captured["cap"] = max_total_charge_usd
+            return {"defaultDatasetId": "d"}
+
+    _call_actor(V3(), {"x": 1}, 90)
+    assert captured["cap"] == MAX_SPEND_PER_RUN_USD  # hard credit-burn guard
+
+    class V1:
+        def call(self, run_input=None, timeout_secs=None, wait_secs=None):
+            return {"defaultDatasetId": "d"}
+
+    assert _call_actor(V1(), {"x": 1}, 90) == {"defaultDatasetId": "d"}  # no cap param: fine

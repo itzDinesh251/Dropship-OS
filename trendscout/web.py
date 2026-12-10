@@ -172,13 +172,13 @@ _SCRIPT = (
     "body:'key='+encodeURIComponent(k)+'&decision='+encodeURIComponent(d)});"
     "if(r.status===401){location.href='/';return}"
     "if(!r.ok){flash('Decision failed (HTTP '+r.status+')');return}location.reload()}"
-    "async function discTest(btn){const sel=document.getElementById('discLimit');"
+    "async function discTest(btn,mock){const sel=document.getElementById('discLimit');"
     "const lim=sel&&sel.value?sel.value:'2';"
     "if(btn){btn.disabled=true;"
     "btn.textContent='⏳ Running discovery test… (live mode: 1–2 min)'}"
     "const r=await fetch('/api/disc_test',{method:'POST',"
     "headers:{'Content-Type':'application/x-www-form-urlencoded'},"
-    "body:'limit='+encodeURIComponent(lim)});"
+    "body:'limit='+encodeURIComponent(lim)+(mock?'&mock=1':'')});"
     "if(r.status===401){location.href='/';return}"
     "if(btn){btn.disabled=false;btn.textContent='🧪 Discovery-only test'}"
     "if(!r.ok){let m='Discovery test failed (HTTP '+r.status+')';"
@@ -193,6 +193,7 @@ _SCRIPT = (
     "document.querySelectorAll('#discGrid .gcard').forEach(c=>{"
     "const ok=(!rv||c.dataset.run===rv)&&(!sv||(c.dataset.source||'').includes(sv));"
     "c.style.display=ok?'':'none'})}"
+    "window.addEventListener('DOMContentLoaded',gridFilter)"
 )
 
 
@@ -537,7 +538,7 @@ def _disc_test_html(state: dict) -> str:
     chip = (
         "<span class='chip ok'>LIVE</span>"
         if mode == "LIVE"
-        else "<span class='chip warn'>DEMO</span>"
+        else f"<span class='chip warn'>{esc(str(mode or 'DEMO'))}</span>"
     )
     rows_html = []
     for c in state.get("candidates") or []:
@@ -648,6 +649,26 @@ def _disc_test_html(state: dict) -> str:
     )
 
 
+def run_selector_html(hist: dict | None) -> str:
+    """Run-history dropdown (dashboard header): [Date & Time] — [N] items —
+    [Status] per saved run; selecting one loads its items instantly from the
+    store with zero external calls. Defaults to the most recent run."""
+    esc = html.escape
+    runs = (hist or {}).get("runs") or []
+    opts = ["<option value=''>all runs</option>"]
+    for i, r in enumerate(runs):
+        sel = " selected" if i == 0 else ""  # newest first = default
+        label = (
+            f"{esc(str(r.get('finished_at', '')))} — {esc(str(r.get('candidate_count', 0)))}"
+            f" items — {esc(str(r.get('status', '')))}"
+        )
+        opts.append(f"<option value='{esc(str(r.get('id', '')))}'{sel}>{label}</option>")
+    return (
+        "<label class=muted for=gRun>&#128220; Run history</label> "
+        "<select id=gRun onchange=gridFilter()>" + "".join(opts) + "</select> "
+    )
+
+
 def _disc_grid_html(hist: dict) -> str:
     """B3 dashboard feature: saved discovery candidates as a score-sorted
     card grid — lazy thumbnails with placeholder fallback, platform/source
@@ -659,14 +680,6 @@ def _disc_grid_html(hist: dict) -> str:
     candidates = sorted(
         hist.get("candidates") or [], key=lambda c: -(float(c.get("score_total") or 0))
     )
-    run_opts = ["<option value=''>all runs</option>"]
-    for r in runs:
-        rid = esc(str(r.get("id", "")))
-        label = (
-            f"{esc(str(r.get('finished_at', '')))} · {esc(str(r.get('mode', '')))}"
-            f" · {esc(str(r.get('status', '')))}"
-        )
-        run_opts.append(f"<option value='{rid}'>{label}</option>")
     src_keys = sorted({str(c.get("source_key", "")) for c in candidates if c.get("source_key")})
     src_opts = ["<option value=''>all sources</option>"]
     src_opts += [f"<option value='{esc(k)}'>{esc(k)}</option>" for k in src_keys]
@@ -708,20 +721,18 @@ def _disc_grid_html(hist: dict) -> str:
             "</div>"
         )
     body = "".join(cards) or (
-        "<p class=muted>No saved candidates yet — run <b>Run Research</b> to fill this "
-        "grid. The <b>Discovery-only test</b> shows its cards in the panel above and, "
-        "by design, writes nothing to the candidate store.</p>"
+        "<p class=muted>No saved runs yet — tap <b>Load Mock Data</b> (instant, $0) or "
+        "run a discovery test / Run Research. Every run is saved here for browsing.</p>"
     )
     return (
         "<div class=card><h2>&#128202; Discovery results "
         "<span class=muted>(saved runs)</span></h2>"
         "<p class=muted>Thumbnails load lazily from source CDNs; broken or expired "
         "links fall back to a placeholder. Filter by run and source:</p>"
-        "<p class=muted>Run <select id=gRun onchange=gridFilter()>"
-        + "".join(run_opts)
-        + "</select> Source <select id=gSource onchange=gridFilter()>"
+        "<p class=muted>Source <select id=gSource onchange=gridFilter()>"
         + "".join(src_opts)
-        + "</select></p>"
+        + "</select> <span class=muted>(run: use the 📜 Run history selector in the "
+        "header)</span></p>"
         f"<div class=dgrid id=discGrid>{body}</div></div>"
     )
 
@@ -745,7 +756,9 @@ def dashboard_html(rows: list, notice: str | None = None, meta: dict | None = No
         "<option>1</option><option selected>2</option><option>5</option>"
         "<option>10</option><option>20</option></select> "
         "<button class=disc onclick=\"discTest(this)\">&#129514; Discovery-only test</button>"
-        "<button class=sec onclick=\"post('/api/logout')\">Log out</button></p>"
+        "<button class=disc onclick=\"discTest(this,1)\">&#127916; Load Mock Data</button>"
+        + run_selector_html(disc_hist)
+        + "<button class=sec onclick=\"post('/api/logout')\">Log out</button></p>"
         f"{note}"
         f"<div class=stats>{_stats_cards(rows, meta)}</div>"
         + _activity_html(rows, meta)
@@ -783,11 +796,11 @@ def _default_runner() -> list:
     return rows
 
 
-def _default_disc_test_runner(item_limit: int | None = None) -> list:
+def _default_disc_test_runner(item_limit: int | None = None, force_mock: bool = False) -> list:
     from .config import get_config
     from .pipeline import run_discovery_test
 
-    return run_discovery_test(get_config(), item_limit=item_limit)
+    return run_discovery_test(get_config(), item_limit=item_limit, force_mock=force_mock)
 
 
 def _default_syncer() -> list:
@@ -1108,18 +1121,30 @@ def handle(
         # supplier sourcing, review-store writes, or import/sync.
         try:
             limit = 2
+            force_mock = False
             try:
                 qs = parse_qs((body or b"").decode("utf-8", "replace"))
                 limit = int((qs.get("limit") or ["2"])[0])
             except (ValueError, TypeError):
                 limit = 2
+            try:
+                force_mock = (qs.get("mock") or [""])[0] in ("1", "true", "yes", "on")
+            except (NameError, AttributeError):
+                force_mock = False
             limit = max(1, min(limit, 20))  # clamp: 1..20 items per source
-            candidates = (disc_runner or _default_disc_test_runner)(item_limit=limit)
+            candidates = (disc_runner or _default_disc_test_runner)(
+                item_limit=limit, force_mock=force_mock
+            )
             if data_dir is None:
                 from .config import get_config
 
                 data_dir = get_config().data_dir
-            mode = "LIVE" if os.environ.get("APIFY_TOKEN") else "DEMO"
+            from .stage1_discover import _mock_enabled
+
+            if _mock_enabled(force_mock):
+                mode = "MOCK"
+            else:
+                mode = "LIVE" if os.environ.get("APIFY_TOKEN") else "DEMO"
             from .stage1_discover import LAST_SOURCE_STATUS
 
             sources = list(LAST_SOURCE_STATUS)

@@ -8,7 +8,7 @@ import datetime
 
 from .config import Config, get_config, pipeline_mode
 from .sheets import build_writer
-from .stage1_discover import stage1_discover_trends
+from .stage1_discover import feed_mode_of, stage1_discover_trends
 from .stage2_score import stage2_score_and_dedupe
 from .stage3_source import stage3_find_suppliers
 from .stage4_review import stage4_write_to_review_sheet
@@ -22,12 +22,12 @@ def _overall_status(sources: list, candidate_count: int) -> str:
     return "failed"
 
 
-def _persist_run(cfg: Config, mode: str, limit_per_source, candidates: list | None) -> None:
+def _persist_run(cfg: Config, mode: str, limit_per_source, candidates: list | None, feed_mode: str | None = None) -> None:
     """Record the run in the discovery store. Best-effort — NEVER fails the run.
 
-    mode='live'  (Run Research): run row + candidate rows.
-    mode='test'  (Discovery-only test): run row ONLY — the test path writes
-    nothing to the candidate store (B4 decision, 2026-12)."""
+    Every completed run persists its run row AND its candidates — mock, demo,
+    or live; test or full pipeline (2026-12 requirement: history browsing
+    across runs)."""
     try:
         import time
         import uuid
@@ -45,14 +45,14 @@ def _persist_run(cfg: Config, mode: str, limit_per_source, candidates: list | No
                 "id": run_id,
                 "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "mode": mode,
-                "feed_mode": pipeline_mode(cfg),
+                "feed_mode": feed_mode or pipeline_mode(cfg),
                 "status": _overall_status(sources, count),
                 "limit_per_source": limit_per_source,
                 "candidate_count": count,
                 "sources": sources,
             }
         )
-        if mode == "live" and candidates:
+        if candidates:
             store.save_candidates(
                 run_id, [discovery_store.candidate_row(run_id, c) for c in candidates]
             )
@@ -71,7 +71,13 @@ def run_pipeline(cfg: Config | None = None, writer=None, dry_run: bool = False) 
     print(f"[stage1] discovery: {len(raw_data)} raw rows")
     scored_data = stage2_score_and_dedupe(raw_data, cfg)
     print(f"[stage2] scored candidates: {len(scored_data)}")
-    _persist_run(cfg, mode="live", limit_per_source=None, candidates=scored_data)
+    _persist_run(
+        cfg,
+        mode="live",
+        limit_per_source=None,
+        candidates=scored_data,
+        feed_mode=feed_mode_of(cfg),
+    )
     enriched_data = stage3_find_suppliers(scored_data, cfg)
     print(f"[stage3] suppliers attached: {sum(len(c['suppliers']) for c in enriched_data)}")
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
@@ -80,20 +86,28 @@ def run_pipeline(cfg: Config | None = None, writer=None, dry_run: bool = False) 
     return target, writer.read_rows()
 
 
-def run_discovery_test(cfg: Config | None = None, item_limit: int | None = None) -> list:
+def run_discovery_test(
+    cfg: Config | None = None, item_limit: int | None = None, force_mock: bool = False
+) -> list:
     """Discovery-only TEST path: stage 1 (discovery) + stage 2 (scoring) ONLY.
 
     Deliberately skips stage 3 (supplier sourcing) and stage 4 (review-store
     writes); it can never trigger imports or syncs. Used by the dashboard's
     clearly labeled "Discovery-only test" button for judging discovery quality.
     item_limit caps results per source (the dashboard's items/source dropdown).
-    Records its run row for the dashboard history but writes NOTHING to the
-    candidate store.
+    force_mock (or USE_MOCK_DISCOVERY env) runs the local fixture with zero
+    external calls. Every run records run + candidates for history browsing.
     """
     cfg = cfg or get_config()
-    raw_data = stage1_discover_trends(cfg, item_limit=item_limit)
+    raw_data = stage1_discover_trends(cfg, item_limit=item_limit, force_mock=force_mock)
     print(f"[disc-test] stage1 discovery: {len(raw_data)} raw rows")
     scored_data = stage2_score_and_dedupe(raw_data, cfg)
     print(f"[disc-test] stage2 scored candidates: {len(scored_data)}")
-    _persist_run(cfg, mode="test", limit_per_source=item_limit, candidates=None)
+    _persist_run(
+        cfg,
+        mode="test",
+        limit_per_source=item_limit,
+        candidates=scored_data,
+        feed_mode=feed_mode_of(cfg, force_mock),
+    )
     return scored_data
