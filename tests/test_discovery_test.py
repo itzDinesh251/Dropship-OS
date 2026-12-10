@@ -1123,6 +1123,9 @@ def test_report_status_tab_shows_status_table():
     assert "pSrc(this,'report')" in html_
     assert "id=discPanelReport" in html_  # panel status table lives under the tab
     assert "TikTok Shop / Creative Center" in html_  # exact status table rows
+    for k in ("meta-ads", "pinterest", "trends", "reddit"):  # full registry tabs
+        assert f"pSrc(this,'{k}')" in html_  # even for sources with no rows this run
+    assert "id=pEmpty" in html_  # empty-tab hint
     from trendscout.web import _disc_grid_html
 
     grid = _disc_grid_html(

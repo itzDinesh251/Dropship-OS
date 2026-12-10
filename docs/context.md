@@ -28,6 +28,7 @@ deployed on Vercel behind an app PIN. See `docs/project-profile.md`.
 
 ## 3. Important discoveries
 
+- **Browser-only JS breakage slips past pytest** (twice: entities-in-script, missing `pick()`) — vanilla JS is now behaviour-locked by `tests/test_js_behavior.py`, which runs the real `_SCRIPT` in node against a fake DOM; run it whenever `_SCRIPT` changes.
 - **HTML entities inside `<script>` are never decoded** — they cause parse errors that kill the entire script block. Entities belong in HTML attributes only (test-locked in `test_discovery_test.py`).
 - **Apify actor schemas drift** — fetch the CURRENT schema before field mapping; bogus fields are silently ignored (283-row balloon).
 - **Dead actor IDs** (never reuse): `clockwork~tiktok-shop-scraper`, `apify~pinterest-scraper`, `epctex~google-trends-scraper`, `trudax~reddit-scraper`; `apify~facebook-ads-scraper` without `startUrls`.

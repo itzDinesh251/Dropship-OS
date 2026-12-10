@@ -220,8 +220,9 @@ _SCRIPT = (
     "try{const j=await r.json();if(j&&j.error){m=j.error}}catch(e){}flash(m);return}"
     "try{const j=await r.json();const d=document.getElementById('discpanel');"
     "if(d&&j&&j.panel_html){d.innerHTML=j.panel_html;"
-    "d.scrollIntoView({behavior:'smooth',block:'start'})}else{location.reload()}}"
+    "d.scrollIntoView({behavior:'smooth',block:'start'});if(j.grid_html){const gc=document.getElementById('discGridCard');if(gc){gc.outerHTML=j.grid_html;gFilter();}}}else{location.reload()}}"
     "catch(e){location.reload()}}"
+    'function pick(btn){if(!btn||!btn.parentElement)return;btn.parentElement.querySelectorAll(\".tab\").forEach(b=>{b.classList.toggle(\"on\",b===btn)})}'
     'function gSrc(btn,src){pick(btn);window.__gsrc=src;gFilter();}'
     'function gFilter(){const sel=document.getElementById("gRun");const run=sel?sel.value:"";'
     'const src=window.__gsrc||"";const rep=src==="report";'
@@ -231,7 +232,7 @@ _SCRIPT = (
     'document.querySelectorAll("#discGrid details.day").forEach(d=>{d.hidden=!Array.from(d.querySelectorAll(".gcard,[data-role=report]")).some(el=>!el.hidden);});}'
     'function pSrc(btn,src){pick(btn);const rep=src==="report";'
     'const gr=document.getElementById("discPanelGrid"),rp=document.getElementById("discPanelReport");'
-    'if(rp){rp.hidden=!rep;}if(gr){gr.hidden=rep;gr.querySelectorAll(".gcard").forEach(el=>{el.hidden=!(el.dataset.source||"").includes(rep?"":src);});}}'
+    'if(rp){rp.hidden=!rep;}if(gr){gr.hidden=rep;gr.querySelectorAll(".gcard").forEach(el=>{el.hidden=!(el.dataset.source||"").includes(rep?"":src);});const pe=document.getElementById("pEmpty");if(pe){pe.hidden=rep||Array.from(gr.querySelectorAll(".gcard")).some(el=>!el.hidden);}}}'
     'window.addEventListener("DOMContentLoaded",gFilter)'
 )
 
@@ -567,6 +568,18 @@ def _load_disc_test(data_dir: str) -> dict:
         return {}
 
 
+def _panel_tab_keys(show_report: bool = True) -> list:
+    """Always the full source registry — tabs never depend on which sources
+    happened to return rows (users expect the complete strip)."""
+    try:
+        from .stage1_discover import SOURCES
+
+        keys = [""] + [k for k, _l, _p, _i in SOURCES]
+    except Exception:
+        keys = ["", "tiktok", "meta-ads", "pinterest", "trends", "reddit"]
+    return keys + (["report"] if show_report else [])
+
+
 def _disc_test_html(state: dict) -> str:
     """Labeled Discovery-only test panel: candidates with platform, original-post
     link, engagement evidence, score breakdown, and LIVE/DEMO status."""
@@ -599,7 +612,7 @@ def _disc_test_html(state: dict) -> str:
             f"<span class=chip>{esc(str(p))}</span>" for p in (c.get("platforms") or [])
         )
         src_tag = " ".join(str(x) for x in (c.get("source_keys") or [])) or str(
-            c.get("source_platform", "")
+            c.get("source_key", "") or c.get("source_platform", "")
         )
         for k in str(src_tag).replace(" ", ",").split(","):
             k = k.strip()
@@ -696,8 +709,9 @@ def _disc_test_html(state: dict) -> str:
             else src_html
         )
         + (
-            _tabs_html("pTabs", [""] + panel_src_keys + (["report"] if src_html else []), "pSrc")
+            _tabs_html("pTabs", _panel_tab_keys(bool(src_html)), "pSrc")
             + f"<div class=dgrid id=discPanelGrid>{''.join(rows_html)}</div>"
+            + "<p id=pEmpty class=muted hidden>No items from this source in this run.</p>"
             if rows_html
             else "<p class=muted>No candidates returned.</p>"
         )
@@ -932,7 +946,7 @@ def _disc_grid_html(hist: dict) -> str:
         "run a discovery test / Run Research. Every run is saved here for browsing.</p>"
     )
     return (
-        "<div class=card><h2>&#128202; Discovery results "
+        "<div class=card id=discGridCard><h2>&#128202; Discovery results "
         "<span class=muted>(saved runs, newest day open)</span></h2>"
         "<p class=muted>Thumbnails load lazily from source CDNs; broken or expired "
         "links fall back to a placeholder. Cards are grouped by date (earlier days "
@@ -1238,6 +1252,19 @@ def _safe_500(err: Exception) -> tuple[int, dict, str]:
     return 500, _json_headers(), json.dumps({"ok": False, "error": redact_secrets(str(err))})
 
 
+def _grid_html_now() -> str:
+    """Current saved-runs grid HTML for in-place refresh after a test run."""
+    try:
+        from .discovery_store import get_store
+
+        _st = get_store()
+        return _disc_grid_html(
+            {"runs": _st.load_runs(25), "candidates": _st.load_candidates(limit=200)}
+        )
+    except Exception:
+        return ""
+
+
 def handle(
     method: str,
     route: str,
@@ -1412,7 +1439,7 @@ def handle(
         except Exception as err:  # surfaced to the authenticated user only
             return _safe_500(err)
 
-    if route == "disc_test" and method == "POST":
+    if route == "disc_test" and method == "POST":  # noqa: PLR0911
         # Discovery-only TEST path: stage 1 + stage 2 only. Never touches
         # supplier sourcing, review-store writes, or import/sync.
         try:
@@ -1465,6 +1492,7 @@ def handle(
                     "sources": sources,
                     "panel_html": _disc_test_html(payload),
                     "candidates": candidates,
+                    "grid_html": _grid_html_now(),
                 }
             )
             return 200, _json_headers(), redact_secrets(body)

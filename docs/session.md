@@ -2,7 +2,7 @@
 
 **Purpose:** Allow the next agent or contributor to resume work without reconstructing the entire history.
 **Scope:** Current task, recent progress, actual verification, blockers, and next actions.
-**Last updated:** 2026-12-10 UTC (after `526307c`; see "documentation discipline" below)
+**Last updated:** 2026-12-10 UTC (tab-interactivity fix + js behaviour tests)
 
 > Replace this handover as work progresses. Keep it factual and concise. Do not use it as a chat transcript.
 
@@ -29,6 +29,7 @@ buttons + All tab). All complete at `526307c`; nothing in progress.
 - `e135a88` — first session-end ritual (handover + durable context).
 - `526307c` — **fixed dead buttons/tabs** (HTML entities inside `<script>` killed all JS — test-locked), restored **All** as first tab, premium redesign (sticky glass topbar, deep-navy + indigo palette, hero, refined cards), new **Home** landing page (162 tests).
 - This update — populated `architecture.md`, `current-state.md`, `known-issues.md`, `project-profile.md`, `testing.md`, `interfaces-and-contracts.md`, `constraints.md` from repository evidence (templates were still unfilled).
+- Next commit — **fixed dead tab clicks** (missing `pick()` in `_SCRIPT` — same class as the entity bug; now behaviour-locked by `tests/test_js_behavior.py` running the real script in node), panel tabs always show the full source registry (All first + 5 sources + Report status), saved grid refreshes in-place after Load Mock Data (no reload), empty-tab hint.
 
 ## 4. Files changed
 
