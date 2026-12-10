@@ -2,7 +2,7 @@
 
 **Purpose:** Inventory significant capabilities and their evidenced implementation status.
 **Scope:** What the project currently does, not what it is intended to do.
-**Last reviewed:** 2026-12-10 (branch tip through the session-end ritual; 166 tests passing)
+**Last reviewed:** 2026-12-10 (ticket #19 Discovery quality Phase 1 tip; 189 tests passing)
 
 ## Status definitions
 
@@ -21,9 +21,10 @@
 | CLI pipeline (4 stages) | discovery → score → source → review | Working and verified | `main.py`, `trendscout/pipeline.py` | pytest suites; owner-run demos | Live scrapes cost Apify credits |
 | Demo mode | Deterministic seed catalog without `APIFY_TOKEN` | Working and verified | `trendscout/demo_data.py` | tests; repeated runs evolve | Synthetic rows never mix into live feeds |
 | Mock discovery mode | $0 test data from `discovery_mock_data.json` | Working and verified | `trendscout/stage1_discover.py` | tests (`USE_MOCK_DISCOVERY`, `mock=1`) | Fixture is 12 rows (6 kept + 6 structured rejects) |
-| Discovery-only test path | Stages 1+2, 1–20 items/source, MOCK/LIVE/DEMO chip | Working and verified | `trendscout/web.py`, `trendscout/pipeline.py` | tests; deployed Preview use | Persists run+candidates only |
+| Discovery quality Phase 1 (#19) | A1 trend-unavailable renorm; A2 caption cleaning (display only, `no_product_text` reject); A3 hashtag-proof clustering; A4 post-age (`createTime`/`createTimeISO`, `stale_post`); A5 multi-hashtag TikTok input + per-tag clamp + est. charge; B1–B3 display | Working and verified | `caption.py`, `stage1_discover.py`, `scoring.py`, `dedupe.py`, `web.py` | 23 new rule-locked tests; golden canonical keys; e2e render check | No live-Apify verification yet (owner-triggered); hashtag fairness in kept set deferred to Phase 2 |
+| Discovery-only test path | Stages 1+2, 1–20 items/source, MOCK/LIVE/DEMO chip; measurements (views/age p50+p90, samples, est. charge), product-cue badges, save/share rates, cleaned captions | Working and verified | `trendscout/web.py`, `trendscout/pipeline.py` | tests; e2e render check; deployed Preview use | Persists run+candidates only (measurements saved in `sources` blob) |
 | Per-run spend cap | `MAX_SPEND_PER_RUN_USD=0.5` → `max_total_charge_usd` | Working and verified | `trendscout/apify.py` | tests | Per-run, not per-month |
-| Dedupe & scoring | pHash + fuzzy-name dedupe; 40/30/30 score with breakdown | Working and verified | `dedupe.py`, `scoring.py`, `imagehash.py` | rule-locked tests | — |
+| Dedupe & scoring | pHash + fuzzy-name dedupe; 40/30/30 score with breakdown; clustering ignores generic hashtags (A3); trend-signal-unavailable renorm (A1) | Working and verified | `dedupe.py`, `caption.py`, `scoring.py`, `imagehash.py` | rule-locked tests incl. golden canonical keys | Velocity mixes post-age (known timestamps) and first_seen fallback |
 | Supplier sourcing | Wholesale-only reverse-image sourcing, top-3 ranked | Working and verified | `stage3_source.py`, `suppliers.py`, `domain.py`, `fx.py` | rule-locked tests (domain boundary, FX honesty) | Live adapters owner-triggered |
 | Review store (tiered) | Supabase → Sheets → CSV; upsert preserves decisions | Working and verified | `supabase_store.py`, `sheets.py` | tests incl. recovery-after-wipe | v2 SQL ON HOLD |
 | Approvals + import | `Approved` rows → draft products via Shopify/AutoDS/DSers | Working and verified (mocked); live import Implemented, not verified | `importing.py`, `stage4_review.py` | tests with mocked endpoints | Real imports owner-triggered |

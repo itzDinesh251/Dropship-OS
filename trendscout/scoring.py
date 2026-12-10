@@ -37,6 +37,25 @@ def contains_phrase(haystack: str, phrase: str) -> bool:
     return re.search(rf"(?:^|[^a-z0-9]){esc}(?:$|[^a-z0-9])", haystack) is not None
 
 
+def trend_hit_for(product: dict, signals: list) -> bool:
+    """A1 helper — True when at least one real trend signal MATCHES this
+    product (same matching rules as `trend_momentum_for`). Distinguishes
+    'measured 0' from 'no trend data at all'."""
+    kw = (product.get("keyword") or "").lower().strip()
+    name = product["canonical_name"].lower()
+    for s in signals:
+        k = (s.get("keyword") or "").lower().strip()
+        if len(k) < 3:
+            continue
+        if (
+            k == kw
+            or (len(kw) >= 3 and (contains_phrase(kw, k) or contains_phrase(k, kw)))
+            or contains_phrase(name, k)
+        ):
+            return True
+    return False
+
+
 def trend_momentum_for(product: dict, signals: list) -> float:
     kw = (product.get("keyword") or "").lower().strip()
     name = product["canonical_name"].lower()
@@ -77,7 +96,14 @@ def score_products(
             # VOLUME instead — an exploding product that just appeared must
             # never score 0 growth merely for being new. From its second day
             # on, real delta-against-baseline growth takes over.
-            raw_growth.append(current / days)
+            # A4: when the post's real age is known (verified
+            # createTime/createTimeISO), velocity = volume / post age —
+            # never the old "/ 1 day" for a week-old post.
+            age_days = p.get("post_age_days")
+            if age_days is not None:
+                raw_growth.append(current / max(1.0, float(age_days)))
+            else:
+                raw_growth.append(current / days)
         else:
             raw_growth.append(max(0.0, delta) / days)
 
@@ -95,16 +121,33 @@ def score_products(
         engagement_growth_rate = norm(g)
         cross_platform_mentions = clamp01(len(p["platforms"]) / 3)
         google_trends_momentum = trend_momentum_for(p, signals)
-        total = round(
-            engagement_growth_rate * 0.4
-            + cross_platform_mentions * 0.3
-            + google_trends_momentum * 0.3,
-            4,
-        )
+        # A1 — PER CANDIDATE: when the trend signal is missing/unavailable
+        # for a candidate (no matching Google Trends rows), the momentum
+        # term must NOT silently drag its score to zero — renormalise the
+        # remaining signals ((0.4*g + 0.3*x) / 0.7) and report
+        # scores.trend_signal = "unavailable". A measured signal (even 0)
+        # keeps the untouched three-signal formula.
+        if trend_hit_for(p, signals):
+            total = round(
+                engagement_growth_rate * 0.4
+                + cross_platform_mentions * 0.3
+                + google_trends_momentum * 0.3,
+                4,
+            )
+            trend_signal = None
+        else:
+            total = round(
+                (engagement_growth_rate * 0.4 + cross_platform_mentions * 0.3) / 0.7,
+                4,
+            )
+            trend_signal = "unavailable"
         scored.append(
             {
                 "id": f"cand_{p['canonical_key']}",
                 "product_name": p["canonical_name"],
+                "display_name": p.get("display_name") or p["canonical_name"],
+                "raw_caption": p.get("raw_caption") or p["canonical_name"],
+                "post_age_days": p.get("post_age_days"),
                 "canonical_key": p["canonical_key"],
                 "platforms": p["platforms"],
                 "source_keys": p.get("source_keys") or [],
@@ -119,6 +162,7 @@ def score_products(
                     "cross_platform_mentions": round(cross_platform_mentions, 4),
                     "google_trends_momentum": round(google_trends_momentum, 4),
                     "total": total,
+                    **({"trend_signal": trend_signal} if trend_signal else {}),
                 },
                 "suppliers": [],
                 "status": "pending",

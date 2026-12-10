@@ -2,13 +2,21 @@
 
 **Purpose:** Allow the next agent or contributor to resume work without reconstructing the entire history.
 **Scope:** Current task, recent progress, actual verification, blockers, and next actions.
-**Last updated:** 2026-12-10 UTC (session-end ritual + owner-directed merge to `main`)
+**Last updated:** 2026-12-10 UTC (ticket #19 — Discovery quality Phase 1 delivered; PR opened, NOT merged)
 
 > Replace this handover as work progresses. Keep it factual and concise. Do not use it as a chat transcript.
 
 ## 1. Current objective
 
-Close out the 2026-12-07 → 2026-12-10 workstream: follow-ups #13–#16 complete,
+**Ticket #19 — Discovery quality Phase 1 (hashtag-based viral product
+discovery):** improve discovery results WITHOUT guessing — headline work A1–A6
+(signal renormalisation, caption cleaning for display, generic-hashtag-proof
+clustering, post-age handling, multi-hashtag TikTok input + cost visibility,
+honest labels) plus display-only B1–B3 (per-source measurements, save/share
+rates, product-cue badges). Delivered on `arena/08c64d9d-dropship-os`;
+PR opened — **NOT merged** (owner instruction). Stop after Phase 1.
+
+Prior closeout (2026-12-07 → 2026-12-10): follow-ups #13–#16 complete,
 documentation accuracy pass done, session-end ritual performed, and the feature
 branch merged into `main` on the owner's explicit instruction
 ("commit everything and merge on github in main", 2026-12-10).
@@ -104,6 +112,8 @@ branch merged into `main` on the owner's explicit instruction
 
 | Item | Priority | Blocker / dependency | Next action |
 |---|---|---|---|
+| PR for #19 (Discovery quality Phase 1) | Medium | owner review | owner reviews + merges when ready (explicit instruction: do NOT merge now) |
+| Discovery quality Phase 2 (see #19 record: fairness slicing via `searchHashtag`/`searchQuery` attribution; timestamp coverage; cost/quality telemetry) | Medium | owner decision on scope | plan when requested |
 | Owner E2E of merged `main` deployment | Medium | owner-side browser | confirm console + mock flow on Production |
 | Optional Supabase durability (DDL + 2 env vars) | Optional | owner-run DDL + Vercel env | owner executes when cross-device persistence wanted |
 | Exact raw counts for saved runs (KI-004) | Low | owner-run DDL | defer |
@@ -114,8 +124,54 @@ branch merged into `main` on the owner's explicit instruction
 
 1. Next session: read `ARENA.md` (or `AGENTS.md`) → `README.md` → this file +
    `docs/context.md` before any work.
-2. Owner: verify the merged `main` deployment; optional Supabase setup.
+2. Owner: review the #19 PR (do not merge without instruction); verify the
+   merged `main` deployment; optional Supabase setup.
 3. Keep the per-commit documentation discipline (§5).
+4. Phase 2 (when asked): fair per-target slicing for TikTok's kept set
+   (verified attribution fields `searchHashtag`/`searchQuery` on rows),
+   timestamp coverage measurement, cost-vs-quality telemetry.
+
+## 8b. Ticket #19 record — Discovery quality Phase 1 (2026-12-10)
+
+**Evidence (external, verified 2026-12-10):**
+- `apify.com/clockworks/free-tiktok-scraper/input-schema` — `hashtags` input
+  field ("one or more TikTok hashtags", with/without `#`); `resultsPerPage` =
+  PER hashtag/profile/search query (so per-target semantics on Run Research).
+- clockworks pricing (measured 2026-10-20): $3.70/1k Free plan plain results,
+  tiered "$1.00–$3.70/1k"; a run's estimated charge = raw × $3.70/1k, shown in
+  the status table ("est. charge"). Date filters on hashtags are BUGGY actor-side
+  (3.6-year-old videos pass) — recency filtering lives in OUR code (A4).
+
+**Changes:** `caption.py` (new: `clean_caption`, `meaningful_tokens`,
+`product_cues`, generic-hashtag set); `stage1_discover.py` (A2 display fields +
+`no_product_text` reject, A4 `createTime`/`createTimeISO` → `post_age_days` +
+`stale_post` reject, A5 `hashtags` input + 1..20 per-tag clamp + est. charge,
+B1 `measurements` per source, `LAST_REJECTED_ROWS` retention); `scoring.py`
+(A1 per-candidate trend-unavailable renorm `(0.4g+0.3x)/0.7` +
+`score_breakdown.trend_signal="unavailable"`, A4 velocity `/post_age_days`);
+`dedupe.py` (A3 `similarity_tokens` in clustering only); `config.py`
+(`MAX_POST_AGE_DAYS`, `TIKTOK_HASHTAGS` — NEW optional env knobs with defaults);
+`stage2_score.py` + `discovery_store.py` (display fields ride `score_breakdown`
+jsonb blob `_display_name`/`_raw_caption`/`_post_age_days`; DDL untouched);
+`web.py` (cards: cleaned title + raw-caption line + product-cue badge +
+save/share rates on TikTok; status table Measurements column; tooltip).
+
+**Locked decisions:**
+- C-004 held: `slug()`/`normalize_name()` untouched; golden canonical-key test
+  locks all 12 fixture keys byte-for-byte (test `test_golden_canonical_keys_for_fixture_rows`).
+- Disc-test "items/source" dropdown keeps the per-source slice guarantee
+  (test-locked); Run Research keeps per-target yield (A5). Hashtag fairness
+  within small slices = Phase 2 (attribution fields verified).
+- Two pre-existing test inputs carried product-free captions ("Want it?",
+  body "x") that A2 explicitly mandates rejecting; their test SUBJECTS are
+  thumbnail mapping, so inputs were updated to spec-valid captions (subjects
+  unchanged) — nothing was weakened.
+- Rejected rows (normalizer: `no_product_text`/`stale_post`/… AND scorer:
+  `below_score_cutoff`) always render as structured REJECTED cards (C-013).
+
+**Verification:** 189 tests passing (166 prior + 23 new); e2e render check
+(mock run → panel + page): badges/cues/Measurements/est. charge/raw-caption
+lines all present, 12 rejected+kept cards visible in DOM (jsdom).
 
 ## 9. Handover cautions
 
@@ -141,4 +197,12 @@ and at each behavior-changing commit.
 
 ## 10. Post-merge record
 
-_Filled in immediately after the merge (separate commit) — see §2/§6._
+- **PR #5** (`arena/08c64d9d-dropship-os` → `main`) merged with `--merge` on
+  explicit owner instruction (2026-12-10, "commit everything and merge on
+  github in main"), per `docs/pr-governance.md` §8. No auto-merge used.
+- Merge commit: **`a81d6f1c68f52a6bb1d6bc5964ada5ccbe110ab7`** ("Merge pull
+  request #5 …"), verified on `origin/main` (`gh pr view 5` → state MERGED,
+  mergedAt 2026-12-10T10:43:02Z). PR head: `0f74cc2` (42 commits, 166 tests).
+- Verification and limitations: §6 (browser E2E remains owner-side).
+- Deployment state recorded by the session that observes it below this line;
+  Production alias changes were NOT made by the agent (C-008/C-016).

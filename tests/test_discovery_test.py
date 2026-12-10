@@ -499,7 +499,7 @@ def test_fb_thumb_spellings_images_videos():
         {
             "adArchiveID": "9",
             "snapshot": {
-                "body": {"text": "x"},
+                "body": {"text": "Best gadget of the year"},
                 "images": [{"resizedImageUrl": "https://cdn.example.com/r.jpg"}],
                 "videos": [{"videoPreviewImageUrl": "https://cdn.example.com/v.jpg"}],
             },
@@ -810,7 +810,7 @@ def test_tiktok_cover_from_video_meta_and_body_name_fallback():
     row, reason = _normalize_row_ex(
         {
             "id": "vid1",
-            "text": "Want it? #tiktokshop",
+            "text": "Want this cool gadget? #tiktokshop",
             "webVideoUrl": "https://www.tiktok.com/@u/video/1",
             "videoMeta": {"coverUrl": "https://cdn.example.com/cover.jpg", "width": 1080},
             "diggCount": 10,
