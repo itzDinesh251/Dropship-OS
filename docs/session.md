@@ -2,111 +2,83 @@
 
 **Purpose:** Allow the next agent or contributor to resume work without reconstructing the entire history.
 **Scope:** Current task, recent progress, actual verification, blockers, and next actions.
-**Last updated:** 2026-12-10 UTC
+**Last updated:** 2026-12-10 UTC (after `526307c`; see "documentation discipline" below)
 
 > Replace this handover as work progresses. Keep it factual and concise. Do not use it as a chat transcript.
 
 ## 1. Current objective
 
-Session covering follow-up #7 (results layout restructure), follow-up #8
-(Report status tab + per-section page views), and onboarding of the AI
-governance documentation pack. All three are **complete**; no work is in
-progress at close.
+Follow-up #7 (results layout), #8 (Report status tab + page views), governance
+docs onboarding + population, and #9 (premium redesign + Home page, fix dead
+buttons + All tab). All complete at `526307c`; nothing in progress.
 
 ## 2. Current status
 
-- Overall status: Complete (session objectives)
+- Overall status: Complete (all session objectives)
 - Branch: `arena/08c64d9d-dropship-os` (feature branch; Preview-only push grant)
-- Working tree status: clean except untracked `dashboard_preview.html` (must never be committed)
-- Current commit / PR: `bd2c213` (HEAD = origin tip)
-- Last completed milestone: governance docs hub merged; deployment `dpl_3kUeAWqQSAdoujC4NdksqmpWd8xC` READY serving `bd2c213` (gitSource.sha verified) at `https://trendscout-lg37fgt1c-axionis.vercel.app`
+- Working tree status: clean except untracked `dashboard_preview.html` (never commit)
+- Current commit / PR: `526307c` (UI fix + redesign + Home page)
+- Last completed milestone: **documentation set fully populated** (this update) + deployment `dpl_FeZK6ucP1sYCDMKSKrz9jJSng4TV` READY serving `526307c` (gitSource.sha verified) at `https://trendscout-or39cht3t-axionis.vercel.app`
 
 ## 3. Work completed
 
-- `010f039` — mock mode (`discovery_mock_data.json`, `force_mock`), spend cap
-  `MAX_SPEND_PER_RUN_USD=0.5`, run-history dropdown, all runs persist
-  run+candidates (157 tests).
-- `21e484d` — results layout: source tabs (All first, then per-source),
-  fixed 3-cards-per-row grids, date-grouped collapsible results with per-run
-  sub-groups (159 tests).
-- `b3bd0de` — page views (Research / Activity / Integrations & config /
-  Approvals; all sections rendered server-side, one visible via `?view=`),
-  "Report status" tab in both tab strips, query-param forwarding in the
-  Vercel page shim (161 tests).
-- `3a3ca80` — 12 governance docs filed into `docs/` (secret-scanned first).
-- `a19063e` — README.md merged (project guide + documentation hub index),
-  `ARENA.md` + `CODING_STANDARD.md` added at root.
-- `bd2c213` — `ARENA.md` entry point now reads `README.md` in full (both
-  former `AGENTS.md` references redirected; none dangle).
+- `010f039` — mock mode, spend cap `MAX_SPEND_PER_RUN_USD=0.5`, run history; all runs persist run+candidates (157 tests).
+- `21e484d` — results layout: source tabs, 3-cards/row, date-grouped collapsible results with per-run sub-groups (159).
+- `b3bd0de` — page views (Home came later), Report status tab in both strips, shim query forwarding (161).
+- `3a3ca80`/`a19063e`/`bd2c213` — governance docs filed; README merged as hub; `ARENA.md` → `README.md` chain.
+- `e135a88` — first session-end ritual (handover + durable context).
+- `526307c` — **fixed dead buttons/tabs** (HTML entities inside `<script>` killed all JS — test-locked), restored **All** as first tab, premium redesign (sticky glass topbar, deep-navy + indigo palette, hero, refined cards), new **Home** landing page (162 tests).
+- This update — populated `architecture.md`, `current-state.md`, `known-issues.md`, `project-profile.md`, `testing.md`, `interfaces-and-contracts.md`, `constraints.md` from repository evidence (templates were still unfilled).
 
 ## 4. Files changed
 
 | File | Change | Reason |
 |---|---|---|
-| `trendscout/web.py` | modified | layout restructure, page views, Report tab, shim query forwarding |
-| `tests/test_discovery_test.py` | modified | layout/view/report-tab tests (159 → 161) |
-| `docs/*.md` (12 files) | created | governance pack knowledge base |
-| `README.md` | modified | merged project guide + docs hub |
-| `ARENA.md`, `CODING_STANDARD.md` | created | governance pack root entry points |
-| `dashboard_preview.html` | untracked | scratch only — never commit |
+| `docs/{architecture,current-state,known-issues,project-profile,testing,interfaces-and-contracts,constraints}.md` | populated (were templates with `[placeholders]`) | pack rule: complete from repository evidence |
+| `docs/session.md`, `docs/context.md` | updated | catch-up on `526307c` + doc discipline |
+| `trendscout/web.py` | modified (`526307c`) | JS fix, All tab, redesign, Home view |
+| `tests/test_discovery_test.py` | modified (`526307c`) | entity-regression + All-tab-order tests |
 
 ## 5. Findings and decisions
 
-- Saved-run "Report status" is **reconstructed** from persisted candidate
-  rows (kept + rejected per source); exact per-source fetch counts
-  (`status_rows`) are captured live only — persisting them would need a
-  user-run DDL change (agent must never run SQL).
-- Views render all sections server-side in one HTML doc (active one visible,
-  others `hidden`) — preserves no-feature-removed checks while giving true
-  page separation; nav links are real GETs (`?view=…`).
-- Heredoc `\"` trap: python heredoc patches consume `\"` into `"` — generate
-  code with backslash-free patterns (`chr(39)`, `&quot;`, `%`-format) or
-  anchored line-walk replacements.
-- Governance entry chain (decided with user): `ARENA.md` → `README.md` (hub)
-  → `CODING_STANDARD.md` + `docs/`. Pack files `AGENTS.md`/`CLAUDE.md`/`CODEX.md`
-  were not provided.
+- **Documentation discipline (new, binding):** any behavior-changing commit updates `docs/session.md` in the same commit; `docs/context.md` when a durable decision/discovery changes. Rituals summarize; they do not replace per-commit recording.
+- HTML entities (`&#39;` etc.) are only valid in HTML attributes — inside `<script>` they are never decoded and break parsing (KI-008).
+- Saved-run Report tab reconstructs raw counts from saved rows; exact `status_rows` persistence needs owner-run DDL (KI-004).
 
 ## 6. Verification
 
 | Command / procedure | Executed? | Result | Evidence / limitation |
 |---|---|---|---|
-| `.venv/bin/python -m pytest -q` | Yes | PASS (161 passed) | at `bd2c213` |
-| Vercel `gitSource.sha` check | Yes | PASS | `dpl_3kUeAWq…` READY @ `bd2c213` |
-| Secret scan of uploaded docs before commit | Yes | PASS | policy text only, no credential values |
-| Full browser E2E of new views/tabs | No | NOT VERIFIED | curl to `*.vercel.app` blocked from sandbox — user verifies in Preview |
+| `.venv/bin/python -m pytest -q` | Yes | PASS (162) | at `526307c` |
+| Vercel `gitSource.sha` check | Yes | PASS | `dpl_FeZK6ucP…` READY @ `526307c` |
+| HTML render smoke-check (topbar/hero/All tab/one logout) | Yes | PASS | `dashboard_preview.html` (scratch) |
+| Browser E2E of redesign/Home/mock flow | No | NOT VERIFIED | sandbox cannot reach `*.vercel.app`; owner verifies in Preview |
 
 ## 7. Outstanding work and blockers
 
 | Item | Priority | Blocker / dependency | Next action |
 |---|---|---|---|
-| Optional `AGENTS.md`/`CLAUDE.md`/`CODEX.md` entry files | Low | not provided with the pack | user attaches, or decide README-only entry is enough |
-| Exact per-source raw counts for saved runs | Low | needs `status_rows` column (user-run DDL) | defer until user wants it |
-| UI polish candidates (tab styles, expand-all toggle, 4-per-row on wide screens) | Low | awaiting user preference | ask when user next reviews UI |
-| v2 review-store SQL (`replace_review_rows` fix) | On hold | user must run SQL | user decision |
+| Owner E2E of redesign + mock flow | Medium | owner-side browser | confirm buttons/tabs/Home look right |
+| Optional `AGENTS.md`/`CLAUDE.md`/`CODEX.md` entry files | Low | not provided with pack | owner decides |
+| Exact raw counts for saved runs (KI-004) | Low | owner-run DDL | defer |
+| v2 review-store SQL (KI-007) | On hold | owner-run SQL | owner decision |
 
 ## 8. Immediate next actions
 
-1. Next session: read `ARENA.md` → `README.md` → `docs/session.md` (this file) and `docs/context.md` before any work.
-2. User judges the new views + Report tab in the Preview and reports follow-ups.
-3. Keep using the Preview-only push grant; ask before any merge or Production deploy.
+1. Next session: read `ARENA.md` → `README.md` → this file + `docs/context.md` before any work.
+2. Owner reviews the new UI in the Preview and reports follow-ups.
+3. Keep the per-commit documentation discipline (section 5).
 
 ## 9. Handover cautions
 
 - **Never commit `dashboard_preview.html`.**
-- Secret VALUES stay in Vercel/Supabase dashboards only — never in chat, code,
-  commits, or logs; never read or reveal them (presence + scope only; do not
-  call `get_env_var` / `list_env_vars`).
-- Agent must never run SQL or change environment variables; user runs DDL from
-  `docs/discovery_tables.sql`.
-- Do not run Apify from the sandbox — live runs start from the Preview.
-- Git etiquette: ask before commit/push; the standing grant covers pushes to
-  the existing feature branch only (Preview creation), never merges or
-  Production deploys. Before commit: `git fetch --unshallow origin`, fetch all
-  refs, `git reset <remote-tip>`, verify `git status --short`.
+- Secret VALUES only in Vercel/Supabase dashboards — never chat/code/commits/logs; never call `get_env_var`/`list_env_vars`.
+- Agent never runs SQL, never changes env vars, never triggers live Apify/imports.
+- Ask before commit/push; standing grant = feature-branch pushes (Preview) only. Pre-commit: `git fetch --unshallow origin`, fetch all refs, `git reset <remote-tip>`, verify `git status --short`.
 
 ## Session close checklist
 
 Date, objective, work completed, files changed, findings, exact tests and
 results, tests not run and why, outstanding issues, decisions and next actions
-are recorded above. Technical documentation (`README.md`, `docs/context.md`)
-updated alongside this file.
+are recorded above. Technical documentation is updated alongside this file —
+and now also at each behavior-changing commit.

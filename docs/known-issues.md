@@ -1,8 +1,8 @@
 # Known Issues and Technical Limitations
 
-**Purpose:** Maintain an evidence-based register of defects, gaps, debt, and operational limitations.  
-**Scope:** Confirmed issues and clearly separated suspected or unverified observations.  
-**Last reviewed:** [YYYY-MM-DD]
+**Purpose:** Maintain an evidence-based register of defects, gaps, debt, and operational limitations.
+**Scope:** Confirmed issues and clearly separated suspected or unverified observations.
+**Last reviewed:** 2026-12-10
 
 ## Status and evidence rules
 
@@ -18,17 +18,27 @@ Do not invent issues. Do not turn a missing test into a confirmed defect.
 
 | ID | Type | Description | Evidence / affected paths | Impact | Status | Workaround | Owner |
 |---|---|---|---|---|---|---|---|
-| [ISSUE-001] | [Defect / gap / debt / limitation / missing test] | [Facts] | [Evidence] | [Impact] | [Status] | [Known / none] | [Owner / unassigned] |
+| KI-001 | limitation | Login lockout counter is instance-local (`/tmp`); a cold start can reset it | `trendscout/web.py` `_load_login_state` | Lockout may reset across instances | Confirmed (accepted) | Always-on per-failure delay; move to KV/Upstash if multi-user | Owner |
+| KI-002 | limitation | Vercel `/tmp` state (web_state, review CSV) is instance-local | `trendscout/web.py`, `README.md` | Views can look empty after instance wipe | Confirmed | Dashboard auto-recovers rows from Supabase/Sheet/CSV | Owner |
+| KI-003 | limitation | Apify actor schemas drift; invalid input fields are silently ignored | session history (283-row balloon) | Wrong field names → wasted spend, bad rows | Confirmed | Always fetch current actor schema before mapping (process rule) | Agent + owner |
+| KI-004 | gap | Exact per-source raw counts for saved runs are not persisted (`status_rows`) | `trendscout/web.py` `_saved_run_report_html` | Saved-run Report tab shows reconstructed counts | Confirmed | Report reconstruction from kept+rejected rows; live panel shows exact table | Owner (DDL if wanted) |
+| KI-005 | limitation | Vercel "Redeploy" inherits stale env; only new builds pick up env changes | Vercel behaviour; README | Config changes appear "ignored" | Confirmed | New deploy after env change; verify served `gitSource.sha` | Owner |
+| KI-006 | limitation | App is single-user PIN auth with no roles/multi-tenancy | `trendscout/web.py` | No per-user data separation | Confirmed (by design) | Vercel Authentication as second wall | Owner |
+| KI-007 | debt | v2 review-store SQL (`replace_review_rows` UPSERT) is on hold after v1 bug | session history | Sheet mirror uses v1 path | Blocked (owner-run SQL policy) | Decisions preserved by upsert-in-place | Owner |
+| KI-008 | Resolved | Buttons/tabs inert: HTML entities inside `<script>` broke JS parsing | fixed `526307c`, test-locked | Whole console non-interactive | Resolved | — | — |
+| KI-009 | Resolved | Bogus actor input fields (`maxItems`, `includeMediaLinks`) ballooned Reddit rows | fixed via schema-verified `scrapeMode`/`maxPostsPerCommunity` | 283-row runs | Resolved | — | — |
 
 ## Suspected and unverified observations
 
 | Observation | Why it is suspected | Evidence needed | Status |
 |---|---|---|---|
-| [Observation] | [Reason] | [Reproduction, logs, environment, test] | Not verified |
+| Duplicate "Discovery-only test" button seen in one user screenshot | Screenshot shows it twice; code renders once + "Load Mock Data" | Reproduce on current deploy (`526307c`+) | Not verified |
 
 ## Environment and operational limitations
 
-[Document verified runtime, platform, version, permission, capacity, or service dependencies.]
+- Vercel Hobby plan: no built-in password protection — app-level PIN is the gate.
+- Curl from the agent sandbox to `*.vercel.app` is blocked; browser E2E is owner-side.
+- Paid resources (Apify) are owner-triggered only; `MAX_SPEND_PER_RUN_USD=0.5` caps each run.
 
 ## Maintenance
 
