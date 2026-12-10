@@ -3,7 +3,7 @@
 **Purpose:** Define a risk-based, repeatable and efficient policy for selecting and executing tests.  
 **Scope:** All code, configuration, data, infrastructure and documentation changes that affect executable behaviour or delivery.  
 **Status:** Canonical test-selection policy  
-**Last reviewed:** [YYYY-MM-DD]
+**Last reviewed:** 2026-12-10
 
 This policy governs **which level of testing to run and when**. The companion `testing.md` owns the repository-specific test inventory, prerequisites, exact commands, fixtures, environment variables and known test limitations. Do not duplicate command inventories here.
 

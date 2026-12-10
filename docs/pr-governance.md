@@ -2,7 +2,7 @@
 
 **Purpose:** Establish a consistent, tool-independent control process for reviewing and merging changes.  
 **Scope:** All code, configuration, infrastructure, data, and documentation pull requests unless a stricter policy applies.  
-**Last reviewed:** [YYYY-MM-DD]
+**Last reviewed:** 2026-12-10
 
 ## 1. Principles
 

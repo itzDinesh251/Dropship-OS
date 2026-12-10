@@ -25,6 +25,9 @@ deployed on Vercel behind an app PIN. See `docs/project-profile.md`.
 | 2026-12-10 | Documentation entry chain: `ARENA.md` → `README.md` (hub) → `CODING_STANDARD.md` + `docs/` | README merge; pack's `AGENTS.md` never provided | Confirmed (`bd2c213`) |
 | 2026-12-10 | **Documentation discipline: behavior-changing commits update `docs/session.md` in the same commit; `docs/context.md` on durable changes** | a ritual-only record goes stale within one milestone (observed) | Confirmed |
 | 2026-12-10 | Premium dark UI + Home landing as default view; JS must contain zero HTML entities | entities in `<script>` broke every button (KI-008) | Confirmed (`526307c`, test-locked) |
+| 2026-12-10 | Structured row status persists inside the `score_breakdown` jsonb (`_row_status`/`_rejection_reasons`) | DDL is owner-run and fixed — metadata rides in existing jsonb; no columns added | Confirmed (`12fb718`) |
+| 2026-12-10 | Last-run continuity via sessionStorage (`restoreLastRun`); server-rendered content always wins | per-instance `/tmp` cannot guarantee cross-request state on Vercel | Confirmed (`9a310ba`) |
+| 2026-12-10 | Entry points: `ARENA.md` + `AGENTS.md`/`CLAUDE.md`/`CODEX.md` all read `README.md` in full; README stays the hub | owner directed "anything not done, do it"; avoids doc duplication | Confirmed |
 
 ## 3. Important discoveries
 
@@ -35,6 +38,9 @@ deployed on Vercel behind an app PIN. See `docs/project-profile.md`.
 - **Vercel "Redeploy" trap** — redeploys inherit stale env; only NEW builds pick up changes; served truth = `gitSource.sha`.
 - **Heredoc `\"` trap** — python heredoc patches consume `\"` to `"`; write backslash-free generated code or anchored line-walk edits.
 - **Instance-local `/tmp` state dies** across cold starts; dashboard recovers rows from Supabase/Sheet/CSV.
+- **Author `display:*` CSS defeats the `hidden` attribute** — hiding containers silently does nothing visually; guard with `[hidden]{display:none!important}`. jsdom cannot see CSS-level hiding: verify visibility logic there, rendering by eye.
+- **Real-DOM (jsdom) e2e catches flow bugs pytest cannot** — drive the actual `dashboard_html` + `_SCRIPT` for tab/report/restore flows (throwaway `/tmp` harness; `npm i jsdom`).
+- **Sandbox git regression remedy** — after a sandbox recycle the tree survives untracked while history resets to base: `git fetch --unshallow origin` + `git fetch origin "+refs/heads/*:refs/remotes/origin/*"` + `git reset <remote-tip>` before committing.
 
 ## 4. Agreed development principles
 
@@ -56,7 +62,6 @@ deployed on Vercel behind an app PIN. See `docs/project-profile.md`.
 
 ## 6. Open strategic questions
 
-- Adopt the pack's `AGENTS.md` (and `CLAUDE.md`/`CODEX.md`) as extra entry points, or stay README-canonical? — owner: user.
 - Persist exact per-source `status_rows` for saved runs (needs owner-run `ALTER TABLE`)? — owner: user; reconstructed reports suffice meanwhile.
 
 ## Maintenance rules

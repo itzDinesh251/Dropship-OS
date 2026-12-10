@@ -3,7 +3,7 @@
 **Status:** Canonical engineering quality standard  
 **Scope:** Application code, services, scripts, tests, infrastructure-as-code, data pipelines and configuration  
 **Applicability:** Technology-independent baseline; project and language-specific rules may extend it  
-**Last reviewed:** [YYYY-MM-DD]
+**Last reviewed:** 2026-12-10
 
 This standard applies equally to human-written and AI-generated changes. Follow established repository conventions and idiomatic language practices. Project-specific rules may be stricter, but must not silently weaken mandatory requirements.
 

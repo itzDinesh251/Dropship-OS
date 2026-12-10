@@ -85,11 +85,14 @@ Direct Apify actor calls (override any actor via `APIFY_*_ACTOR` env vars):
 
 | Source | Frequency | Actor |
 |---|---|---|
-| TikTok Shop / Creative Center | daily | `clockwork~tiktok-shop-scraper` |
+| TikTok Shop / Creative Center | daily | `clockworks~tiktok-scraper` |
 | Instagram + Facebook Ads (Minea/AdSpy-compatible) | weekly | `apify~facebook-ads-scraper` |
-| Pinterest Trends | weekly | `apify~pinterest-scraper` |
-| Amazon Movers & Shakers + Google Trends | weekly | `epctex~google-trends-scraper` + `junglee~amazon-crawler` |
-| Reddit niche subreddits | weekly | `trudax~reddit-scraper` |
+| Pinterest Trends | weekly | `memo23~pinterest-search-scraper` |
+| Amazon Movers & Shakers + Google Trends | weekly | `junglee~amazon-crawler` + `axiomworks~google-trends-scraper` |
+| Reddit niche subreddits | weekly | `apify~reddit-scraper` |
+
+These IDs are the schema-verified registry in `trendscout/config.py`;
+retired actor IDs must never be reused (listed in `docs/context.md`).
 
 Every raw row carries `product_name, source_platform, content_url,
 engagement_metrics, thumbnail_image_url, date_scraped` — `content_url` is the

@@ -2,7 +2,7 @@
 
 **Purpose:** Prevent drift between repository documentation and any supplementary Wiki, portal, or knowledge base.  
 **Scope:** GitHub Wiki or equivalent human-facing knowledge portal.  
-**Last reviewed:** [YYYY-MM-DD]
+**Last reviewed:** 2026-12-10
 
 ## 1. Source of truth
 

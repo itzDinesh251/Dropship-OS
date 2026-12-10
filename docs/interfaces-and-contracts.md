@@ -22,7 +22,7 @@ All routes are dispatched by `web.handle(method, route, headers, body=b"", *, se
 - **`POST login`** — form `password`; sets signed cookie; global brute-force lockout (`LOGIN_MAX_ATTEMPTS` / `LOGIN_LOCKOUT_MINUTES` / `LOGIN_FAIL_DELAY_S`).
 - **`POST logout`** — clears cookie.
 - **`POST run`** — full pipeline; JSON `{ok, count, rows}`. Runs mock/demo/live per env.
-- **`POST disc_test`** — form `limit` (1–20), `mock` (0/1); JSON `{ok, count, mode, limit, sources, panel_html, candidates}`.
+- **`POST disc_test`** — form `limit` (1–20), `mock` (0/1); JSON `{ok, count, mode, limit, sources, panel_html, candidates, grid_html}` (`grid_html` = full saved-grid HTML for in-place refresh).
 - **`POST decide`** — form `key`, `decision` ∈ {approved, rejected, pending}; JSON `{ok, key, decision, sheet}`.
 - **`POST sync`** — import approved rows; JSON `{ok, imported}`.
 - **`GET state`** — JSON `{rows}` (review rows for polling).
@@ -35,14 +35,14 @@ None. The system is request/response only; "jobs" are synchronous request handle
 ## 4. Data and persistence contracts
 
 - **Discovery runs** (`discovery_runs` / JSON `runs`): `id` (`run_YYYYMMDD_HHMMSS_xxxxxx`), `started_at`, `finished_at`, `status`, `total_raw_items`, `total_kept_items`, `feed_mode` (`mock|demo|live`). Owner-run DDL: `docs/discovery_tables.sql`. **Compatibility rule: the agent never adds columns without owner-run SQL.**
-- **Discovery candidates** (`discovery_candidates` / JSON `candidates`): `run_id`, `source_key`, `row_status` (`kept|rejected`), `rejection_reasons[]`, `product_name`, `keyword`, `score_total`, `scores{engagement_growth_rate, cross_platform_mentions, google_trends_momentum, total}`, `engagement_metrics{views, likes, comments, shares, sold_count}`, `platforms[]`, `content_links[{platform,url}]`, `product_url`, `thumbnail_image_url`, `source_keys[]`, `date_scraped`.
+- **Discovery candidates** (`discovery_candidates` / JSON `candidates`): `run_id`, `source_key`, `row_status` (`kept|rejected`), `rejection_reasons[]`, `product_name`, `keyword`, `score_total`, `scores{engagement_growth_rate, cross_platform_mentions, google_trends_momentum, total}`, `engagement_metrics{views, likes, comments, shares, sold_count}`, `platforms[]`, `content_links[{platform,url}]`, `product_url`, `thumbnail_image_url`, `source_keys[]`, `date_scraped`. **Persistence mapping (`discovery_store.candidate_row`)**: the saved row carries the owner-run DDL columns only; structured row status (`row_status`, `rejection_reasons[]`) rides inside the `score_breakdown` jsonb as `_row_status`/`_rejection_reasons` (the DDL has no columns for it — never add columns without owner-run SQL). Renderers read top-level fields first, then the blob.
 - **Review rows** (Supabase/Sheet/CSV): `product_name, source_platform, content_url, proof_links, score` + sub-scores, `platforms`, `supplier_1..3_{name,link,price,currency,price_usd,moq,shipping,rating,sold}`, `Approve/Reject`, `Import_Status`. **Invariant: upserts never reset decisions.**
 - **Row contract (stage 1 output)**: every raw row carries `product_name, source_platform, content_url, engagement_metrics, thumbnail_image_url, date_scraped`.
 
 ## 5. Internal module contracts
 
 - `pipeline.run_pipeline(cfg, writer=...)` → `(target, rows)`; `pipeline.run_discovery_test(cfg, item_limit, force_mock)` → candidate list (persists run+candidates; never touches supplier/review stores).
-- `stage1_discover.SOURCES`: tuple registry `(key, label, path, icon)` — 5 sources (`tiktok`, `meta-ads`, `pinterest`, `trends`, `reddit`).
+- `stage1_discover.SOURCES`: tuple registry `(key, full label, tab label, verified actor input)` — 5 sources (`tiktok`, `meta-ads`, `pinterest`, `trends`, `reddit`).
 - `stage1_discover.LAST_SOURCE_STATUS`: per-source status rows (`label, actor, input, raw, kept, status, error, rejection_reasons, sample_keys`) — rendered in the Report status tab.
 - `discovery_store.get_store()` → `DiscoveryStore` (Supabase) or `JsonDiscoveryStore`; interface: `save_run(dict)`, `save_candidates(run_id, rows)`, `load_runs(limit)`, `load_candidates(run_id=None, source_key=None, limit)`.
 - `web.sign_session(secret, exp)` / `check_auth(headers, secret)` — cookie auth used by tests too.
@@ -61,6 +61,7 @@ None. The system is request/response only; "jobs" are synchronous request handle
 | `handle()` signature | all `api/*.py` shims + tests | Medium | Update shims + tests together |
 | Candidate `scores` keys | web cards, Report tab, scoring tests | Medium | Keep keys additive |
 | `feed_mode` values (`mock|demo|live`) | run history, report actor line | Low | Enum-like; extend carefully |
+| `score_breakdown` extra keys `_row_status`/`_rejection_reasons` | saved-grid cards, Report tab | Low | additive; readers must ignore unknown keys |
 
 ## 8. Unknowns
 

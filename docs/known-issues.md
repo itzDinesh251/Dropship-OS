@@ -19,7 +19,7 @@ Do not invent issues. Do not turn a missing test into a confirmed defect.
 | ID | Type | Description | Evidence / affected paths | Impact | Status | Workaround | Owner |
 |---|---|---|---|---|---|---|---|
 | KI-001 | limitation | Login lockout counter is instance-local (`/tmp`); a cold start can reset it | `trendscout/web.py` `_load_login_state` | Lockout may reset across instances | Confirmed (accepted) | Always-on per-failure delay; move to KV/Upstash if multi-user | Owner |
-| KI-002 | limitation | Vercel `/tmp` state (web_state, review CSV) is instance-local | `trendscout/web.py`, `README.md` | Views can look empty after instance wipe | Confirmed | Dashboard auto-recovers rows from Supabase/Sheet/CSV | Owner |
+| KI-002 | limitation | Vercel `/tmp` state (web_state, review CSV) is instance-local | `trendscout/web.py`, `README.md` | Views can look empty after instance wipe | Confirmed | Dashboard auto-recovers rows from Supabase/Sheet/CSV; discovery panel/grid restore from sessionStorage (KI-012) | Owner |
 | KI-003 | limitation | Apify actor schemas drift; invalid input fields are silently ignored | session history (283-row balloon) | Wrong field names → wasted spend, bad rows | Confirmed | Always fetch current actor schema before mapping (process rule) | Agent + owner |
 | KI-004 | gap | Exact per-source raw counts for saved runs are not persisted (`status_rows`) | `trendscout/web.py` `_saved_run_report_html` | Saved-run Report tab shows reconstructed counts | Confirmed | Report reconstruction from kept+rejected rows; live panel shows exact table | Owner (DDL if wanted) |
 | KI-005 | limitation | Vercel "Redeploy" inherits stale env; only new builds pick up env changes | Vercel behaviour; README | Config changes appear "ignored" | Confirmed | New deploy after env change; verify served `gitSource.sha` | Owner |
@@ -27,6 +27,9 @@ Do not invent issues. Do not turn a missing test into a confirmed defect.
 | KI-007 | debt | v2 review-store SQL (`replace_review_rows` UPSERT) is on hold after v1 bug | session history | Sheet mirror uses v1 path | Blocked (owner-run SQL policy) | Decisions preserved by upsert-in-place | Owner |
 | KI-008 | Resolved | Buttons/tabs inert: HTML entities inside `<script>` broke JS parsing | fixed `526307c`, test-locked | Whole console non-interactive | Resolved | — | — |
 | KI-009 | Resolved | Bogus actor input fields (`maxItems`, `includeMediaLinks`) ballooned Reddit rows | fixed via schema-verified `scrapeMode`/`maxPostsPerCommunity` | 283-row runs | Resolved | — | — |
+| KI-010 | Resolved | Author CSS `display:*` overrode the `hidden` attribute — Report tab still showed cards | fixed `12fb718` (`[hidden]{display:none!important}`); jsdom e2e | wrong tab content visible | Resolved | — | — |
+| KI-011 | Resolved | Scoring silently dropped below-threshold rows — source tabs looked empty while the report counted them | fixed `12fb718`; rejected rows retained as cards with `below_score_cutoff` badge + reason; status persisted in `score_breakdown` jsonb blob | misleading empty tabs, dishonest counts | Resolved | — | — |
+| KI-012 | Resolved | Run results vanished on page navigation — per-instance `/tmp` store; a later GET could hit an instance that never saw the run | fixed `9a310ba`; `restoreLastRun()` re-applies panel+grid from sessionStorage (server-rendered content wins) | "last run" lost on Home to Research | Resolved | — | — |
 
 ## Suspected and unverified observations
 
